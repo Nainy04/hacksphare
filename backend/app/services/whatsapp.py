@@ -327,6 +327,20 @@ def run_check(db: Session) -> dict:
     checks.append({"key": "inbound", "state": "ok" if li else "todo", "title": "Messages from customers",
                    "detail": f"Last message received {li[:16].replace('T', ' ')}" if li else
                    "Send any message from your phone to the business number to test."})
+    hook_at, hook_err = get_setting(db, "wa_last_webhook_at"), get_setting(db, "wa_last_webhook_error")
+    if config.EPHEMERAL_DB:
+        checks.append({"key": "database", "state": "error", "title": "Database",
+                       "detail": "No permanent database on Vercel. Each server copy has its own temporary one, so customer "
+                                 "messages arrive on one copy and this page reads another: they never show up. Add Postgres "
+                                 "(Vercel → Storage → Neon) and set the WhatsApp values as environment variables, then redeploy."})
+    if hook_err:
+        checks.append({"key": "signature", "state": "error", "title": "Incoming messages rejected",
+                       "detail": "Meta sent a message but its signature didn't match the App Secret saved here. Copy the App "
+                                 "Secret from Meta → App settings → Basic into WHATSAPP_APP_SECRET (or settings), then redeploy."})
+    elif vt and not hook_at:
+        checks.append({"key": "delivery", "state": "todo", "title": "Meta is sending messages",
+                       "detail": "The webhook is verified but Meta hasn't sent any message yet. In Meta → WhatsApp → "
+                                 "Configuration → Webhook fields, subscribe to “messages”, then text the business number."})
     checks.append({"key": "ai", "state": "ok" if gemini.is_configured() else "todo", "title": "Gemini AI",
                    "detail": config.GEMINI_MODEL if gemini.is_configured() else "Add your Gemini API key in AI settings."})
     set_setting(db, "wa_last_check", datetime.now().isoformat(timespec="seconds"))

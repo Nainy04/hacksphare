@@ -961,8 +961,15 @@ async def whatsapp_webhook_receive(request: Request, background: BackgroundTasks
     secret is set), answer 200 at once, and process in a worker thread so the dashboard never freezes."""
     raw = await request.body()
     with SessionLocal() as db:
+        now_s = datetime.now().isoformat(timespec="seconds")
+        WA.set_setting(db, "wa_last_webhook_at", now_s)
         if not WA.verify_signature(db, raw, request.headers.get("x-hub-signature-256")):
-            raise HTTPException(401, "Bad signature")
+            WA.set_setting(db, "wa_last_webhook_error", f"{now_s} signature mismatch")
+            db.commit()
+            logging.getLogger("sauda.whatsapp").warning("Webhook rejected: signature doesn't match WHATSAPP_APP_SECRET")
+            raise HTTPException(401, "Bad signature: WHATSAPP_APP_SECRET doesn't match your Meta app's App Secret")
+        WA.set_setting(db, "wa_last_webhook_error", "")
+        db.commit()
     try:
         payload = json.loads(raw or b"{}")
     except ValueError:
