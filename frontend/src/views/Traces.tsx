@@ -4,7 +4,7 @@ import { api, timeAgo } from '../api'
 import { Page } from './Books'
 
 export function TracesView({ selected, onSelect }: { selected: number | null; onSelect: (id: number) => void }) {
-  const { data = [] } = useQuery({ queryKey: ['traces'], queryFn: api.traces, refetchInterval: 3000 })
+  const { data = [] } = useQuery({ queryKey: ['traces'], queryFn: api.traces, refetchInterval: 6000 })
   const id = selected ?? data[0]?.id
   const { data: t } = useQuery({ queryKey: ['trace', id], queryFn: () => api.trace(id!), enabled: !!id })
   return (

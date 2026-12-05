@@ -7,7 +7,7 @@ import { WaText } from './Phone'
 
 export function OrderDrawer({ id, onClose }: { id: number; onClose: () => void }) {
   const qc = useQueryClient()
-  const { data: o } = useQuery({ queryKey: ['order', id], queryFn: () => api.order(id), refetchInterval: 3000 })
+  const { data: o } = useQuery({ queryKey: ['order', id], queryFn: () => api.order(id), refetchInterval: 5000 })
   const { data: products = [] } = useQuery({ queryKey: ['products'], queryFn: api.products })
   const [ver, setVer] = useState<number | null>(null)
   const [msg, setMsg] = useState<string | null>(null)

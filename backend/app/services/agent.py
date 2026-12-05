@@ -22,7 +22,8 @@ from .. import config
 from ..ai import fallback, gemini
 from ..ai.schemas import Extraction
 from ..config import UPLOAD_DIR
-from ..models import Conversation, Customer, Decision, LearnedAlias, Message, Order, OrderLine, Product, Trace
+from ..models import Conversation, Customer, Decision, LearnedAlias, MediaFile, Message, Order, OrderLine, Product, Trace
+from .media import MediaError
 from . import orders as O
 from .matcher import _clean, customer_history, last_order, match_item
 from .pricing import base_prices, describe_diff, find_substitute, price_line
@@ -108,6 +109,10 @@ class Ctx:
         self.db, self.conv, self.cust, self.tr, self.msg_in = db, conv, cust, tr, msg_in
         self.out: list[Message] = []
         self.lang = conv.language or "roman_urdu"
+        self.media_info: dict = {}
+        self.prepared = self.prepared_ai = self.locked = None
+        self.text_only = False
+        self.ai_error: str | None = None
 
     def reply(self, text: str, options: list | None = None, order_id: int | None = None, attachment: dict | None = None):
         m = Message(phone=self.conv.phone, direction="out", kind="text", text=text, options=options or [],
@@ -133,9 +138,32 @@ def invoice_attachment(order: Order) -> dict:
 
 
 # --------------------------------------------------------------------------- entry point
+def store_media(db: Session, data: bytes, mime: str) -> str:
+    """Save processed media in the database (served by /api/media/<name> from any instance)."""
+    ext = {"image/jpeg": "jpg", "audio/wav": "wav", "audio/ogg": "ogg", "audio/mp3": "mp3", "audio/flac": "flac",
+           "audio/aac": "aac", "audio/aiff": "aiff", "audio/mp4": "m4a"}.get(mime, "bin")
+    name = f"{uuid.uuid4().hex}.{ext}"
+    db.add(MediaFile(name=name, mime=mime, data=data, size=len(data)))
+    return name
+
+
+def prepare_media(kind: str, media: bytes):
+    """Validate + normalise media. Returns (bytes, mime, info) or raises media.MediaError."""
+    from .media import prepare_audio, prepare_image
+    if kind == "image":
+        im = prepare_image(media)
+        return im.data, im.mime, {"width": im.width, "height": im.height, "original_bytes": im.original_bytes,
+                                  "processed_bytes": len(im.data), "format": im.original_format,
+                                  "resized": im.resized, "blank": im.blank}
+    au = prepare_audio(media)
+    return au.data, au.mime, {"format": au.fmt, "duration_s": au.duration_s, "rms": au.rms, "bytes": len(au.data)}
+
+
 def handle_inbound(db: Session, phone: str, kind: str, text: str | None, media: bytes | None = None,
                    mime: str | None = None, filename: str | None = None, client_msg_id: str | None = None,
-                   skip_duplicate_check: bool = False) -> dict:
+                   skip_duplicate_check: bool = False, prepared: Extraction | None = None,
+                   prepared_ai: dict | None = None, locked: list | None = None,
+                   media_name: str | None = None, media_info: dict | None = None, text_only: bool = False) -> dict:
     phone = norm_phone(phone)
     if client_msg_id:
         prev = db.scalar(select(Message).where(Message.client_msg_id == client_msg_id))
@@ -155,22 +183,41 @@ def handle_inbound(db: Session, phone: str, kind: str, text: str | None, media: 
         db.add(conv)
         db.flush()
 
+    media_error = None
+    media_path = media_name
+    if media_name and media is None:
+        mf = db.get(MediaFile, media_name)
+        media, mime = (mf.data, mf.mime) if mf else (None, mime)
+    elif media is not None:
+        try:
+            media, mime, media_info = prepare_media(kind, media)
+            media_path = store_media(db, media, mime)
+        except MediaError as e:
+            media_error = e
     chash = content_hash(text, media)
     dup = None if skip_duplicate_check else find_duplicate_message(db, phone, chash, now)
-
-    media_path = None
-    if media is not None:
-        ext = (filename or "").rsplit(".", 1)[-1] if filename and "." in filename else ("ogg" if kind == "audio" else "jpg")
-        media_path = f"{uuid.uuid4().hex}.{ext}"
-        (UPLOAD_DIR / media_path).write_bytes(media)
     msg_in = Message(phone=phone, direction="in", kind=kind, text=text or "", media_path=media_path, media_mime=mime,
                      content_hash=chash, client_msg_id=client_msg_id)
     db.add(msg_in)
     db.flush()
     tr.step("input", f"{kind} message from {phone}",
             {"customer": cust.name or "new number", "type": cust.ctype, "bytes": len(media) if media else None,
-             "text": text})
+             "text": text, "media": media_info})
     ctx = Ctx(db, conv, cust, tr, msg_in)
+    ctx.media_info = media_info or {}
+    ctx.prepared, ctx.prepared_ai, ctx.locked = prepared, prepared_ai, locked
+    ctx.text_only = text_only
+    if media_error is not None:
+        tr.step("input", f"{kind} rejected: {media_error.code}", {"reason": media_error.message}, "error")
+        ctx.reply(media_error.message)
+        trace = tr.save(db, msg_in.id, f"{kind} rejected ({media_error.code})")
+        msg_in.trace_id = trace.id
+        for m in ctx.out:
+            m.trace_id = trace.id
+        db.commit()
+        return {"trace_id": trace.id, "message_id": msg_in.id, "outcome": f"{kind} rejected ({media_error.code})",
+                "error": media_error.message, "replies": [{"id": m.id, "text": m.text, "options": m.options,
+                                                            "attachment": m.attachment} for m in ctx.out]}
     if ai_paused(db, phone):
         # owner has taken over this chat: keep the message, don't let the AI answer
         tr.step("decide", "AI replies paused for this chat - owner is handling it", {"phone": phone}, "warn")
@@ -215,13 +262,44 @@ def run(ctx: Ctx, kind: str, text: str | None, media: bytes | None, mime: str | 
             tr.step("understand", "answer resolved in code (no model call)", {"question": pq["type"], "answer": val})
             return resolve_answer(ctx, pq, val)
 
-    # 3. understand with Gemini
-    ex = understand(ctx, kind, text, media, mime)
+    # 3. blank photos are rejected in code (no model call)
+    if kind == "image" and ctx.media_info.get("blank") and ctx.prepared is None:
+        tr.flag("irrelevant_image", "low", "blank / plain image")
+        tr.step("understand", "blank image detected in code - no model call", ctx.media_info, "warn")
+        ctx.reply(t("irrelevant_image", ctx.lang))
+        return "irrelevant image (blank)"
+
+    # 4. understand: Gemini (or the customer-reviewed result from /api/inputs/confirm)
+    if ctx.prepared is not None:
+        ex = ctx.prepared
+        tr.ai = ctx.prepared_ai or {"mode": "none"}
+        tr.step("understand", "customer reviewed the recognised items before sending (no new model call)",
+                {"items": [i.model_dump() for i in ex.items], "transcript": ex.transcript})
+        tr.extraction = ex.model_dump()
+    elif ctx.text_only:
+        ex = understand(ctx, "text", text, None, None)     # customer corrected the transcript: read the text
+    else:
+        ex = understand(ctx, kind, text, media, mime)
     if ex is None:
         ctx.reply(t("ai_down_media", ctx.lang))
         return "media not processed (AI unavailable)"
-    ctx.msg_in.transcript = ex.transcript
+    ctx.msg_in.transcript = ex.transcript_roman or ex.transcript
     ctx.lang = conv.language = "english" if ex.language == "english" else "roman_urdu"
+
+    if kind == "image" and (not ex.input_relevant or ex.image_kind in ("unrelated", "blank")):
+        tr.flag("irrelevant_image", "low", f"image kind: {ex.image_kind or 'not grocery-related'}")
+        tr.step("risk", "image is not a grocery list or grocery items - no order created",
+                {"image_kind": ex.image_kind, "transcript": ex.transcript[:200]}, "warn")
+        ctx.reply(t("irrelevant_image", ctx.lang))
+        return "irrelevant image"
+    if kind == "image" and not ex.items and ex.intent in ("other", "new_order"):
+        tr.step("risk", "grocery image but no readable items", {"unclear": ex.unclear_items}, "warn")
+        ctx.reply(t("image_unreadable", ctx.lang))
+        return "image unreadable"
+    if kind == "audio" and not (ex.transcript or "").strip():
+        tr.step("risk", "no intelligible speech in the voice note", {}, "warn")
+        ctx.reply(t("audio_empty", ctx.lang))
+        return "voice note empty"
 
     intent = ex.intent
     if pq and intent in ("confirm", "reject", "answer_clarification"):
@@ -248,7 +326,7 @@ def run(ctx: Ctx, kind: str, text: str | None, media: bytes | None, mime: str | 
     if intent == "repeat_last_order":
         return repeat_flow(ctx, ex)
     if ex.items:
-        return new_order_flow(ctx, ex)
+        return new_order_flow(ctx, ex, ctx.locked)
     if intent in ("confirm", "reject"):
         ctx.reply(t("nothing_pending", ctx.lang))
         return "no pending question"
@@ -259,6 +337,23 @@ def run(ctx: Ctx, kind: str, text: str | None, media: bytes | None, mime: str | 
 def understand(ctx: Ctx, kind: str, text: str | None, media: bytes | None, mime: str | None) -> Extraction | None:
     db, tr = ctx.db, ctx.tr
     context = build_context(ctx)
+    from . import speech
+    from .roman_urdu import has_urdu, to_roman
+    use_local = kind == "audio" and media is not None and speech.available() and (
+        config.STT_ENGINE == "whisper" or not gemini.is_configured() or gemini.status()["cooldown_s"] > 0)
+    if use_local:
+        try:
+            lt = speech.transcribe(media)
+            roman = to_roman(lt.text) if has_urdu(lt.text) else lt.text
+            tr.step("understand", f"speech-to-text on this server ({lt.model}, {lt.language})",
+                    {"transcript": lt.text, "roman": roman, "ms": lt.ms}, "ok" if lt.text else "warn")
+            if not lt.text:
+                return Extraction(transcript="", language="mixed", intent="other")
+            ex = _extract_text(ctx, roman, context)
+            ex.transcript, ex.transcript_roman = lt.text, roman
+            return ex
+        except Exception as e:
+            tr.step("understand", "local speech-to-text failed", {"error": str(e)[:300]}, "warn")
     try:
         res = gemini.extract(text=text, kind=kind, media=media, mime=mime, catalog_lines=catalog_lines(db), context=context)
         tr.ai = {"mode": "gemini", "model": res.model, "prompt_tokens": res.prompt_tokens, "output_tokens": res.output_tokens,
@@ -269,15 +364,31 @@ def understand(ctx: Ctx, kind: str, text: str | None, media: bytes | None, mime:
                  "transcript": ex.transcript, "tokens": res.total_tokens})
     except gemini.AIUnavailable as e:
         if kind != "text" or not text:
-            tr.step("understand", "Gemini unavailable - cannot read voice/image", {"error": str(e)[:400]}, "error")
+            reason = "GEMINI_API_KEY is not set on this server" if not gemini.is_configured() else str(e)[:400]
+            tr.step("understand", "Gemini unavailable - cannot read voice/image", {"error": reason}, "error")
             tr.ai = {"mode": "none"}
+            ctx.ai_error = reason
             return None
         ex = fallback.parse(text, catalog_dicts(db), ctx.conv.pending_question)
         tr.ai = {"mode": "fallback_rules", "model": None}
         tr.step("understand", "FALLBACK rule parser (Gemini unavailable - no tokens used)",
                 {"error": str(e)[:400], "language": ex.language, "intent": ex.intent}, "warn")
+    if not ex.transcript_roman and has_urdu(ex.transcript):
+        ex.transcript_roman = to_roman(ex.transcript)
     tr.extraction = ex.model_dump()
     return ex
+
+
+def _extract_text(ctx: Ctx, text: str, context: str) -> Extraction:
+    """Text extraction used after local speech-to-text: Gemini text call if available, else the rule parser."""
+    try:
+        res = gemini.extract(text=text, kind="text", media=None, mime=None, catalog_lines=catalog_lines(ctx.db), context=context)
+        ctx.tr.ai = {"mode": "gemini", "model": res.model, "prompt_tokens": res.prompt_tokens, "output_tokens": res.output_tokens,
+                     "thought_tokens": res.thought_tokens, "total_tokens": res.total_tokens, "latency_ms": res.latency_ms}
+        return res.extraction
+    except gemini.AIUnavailable:
+        ctx.tr.ai = {"mode": "fallback_rules", "model": None}
+        return fallback.parse(text, catalog_dicts(ctx.db), ctx.conv.pending_question)
 
 
 def build_context(ctx: Ctx) -> str:
@@ -429,22 +540,27 @@ def new_draft(ctx: Ctx, ex: Extraction | None) -> Order:
     return order
 
 
-def new_order_flow(ctx: Ctx, ex: Extraction) -> str:
+def new_order_flow(ctx: Ctx, ex: Extraction, locked: list | None = None) -> str:
     db, tr = ctx.db, ctx.tr
     order = new_draft(ctx, ex)
     if ex.payment_mode == "credit":
         order.payment_mode = "credit"
     lo = last_order(db, ctx.cust)
     unknown = []
-    for it in ex.items:
+    for idx, it in enumerate(ex.items):
         q = normalize(it.quantity_text, it.quantity, it.unit)
         tr.step("normalize", f"'{it.raw_text}' -> {q.qty if q.qty is not None else '?'} {q.unit or ''}".strip(),
                 {"quantity_text": it.quantity_text, "model_qty": it.quantity, "model_unit": it.unit, "steps": q.steps})
         line = OrderLine(order_id=order.id, raw_text=it.raw_text, item_phrase=it.item, confidence=it.confidence,
                          pending=[], meta={"q": {"qty": q.qty, "unit": q.unit}, "brand": it.brand})
         order.lines.append(line)
+        lock = locked[idx] if locked and idx < len(locked) else None
+        if lock and db.get(Product, lock):
+            line.sku = lock
+            line.match_reason = "chosen by the customer in the review screen"
+            tr.step("match", f"'{it.item}' -> {lock} (customer confirmed)", {"sku": lock})
         # customer memory: "wohi doodh jo pichli baar liya tha"
-        if it.refers_to_history and lo:
+        if not line.sku and it.refers_to_history and lo:
             prev = history_line(db, lo, it.item, it.brand)
             if prev:
                 line.sku = prev.sku
@@ -479,6 +595,8 @@ def new_order_flow(ctx: Ctx, ex: Extraction) -> str:
     db.flush()
     if unknown:
         order.meta = {**order.meta, "unavailable": unknown}
+    if ex.unclear_items:
+        order.meta = {**order.meta, "unreadable": ex.unclear_items[:5]}
     return advance(ctx, order)
 
 
@@ -610,6 +728,9 @@ def confirm_text(ctx: Ctx, order: Order) -> str:
     un = order.meta.get("unavailable")
     if un:
         rows.append(t("unavailable", ctx.lang, items=", ".join(un)))
+    unread = order.meta.get("unreadable")
+    if unread:
+        rows.append(t("unreadable", ctx.lang, items=", ".join(unread)))
     disc = f" (saved {rs(order.discount)})" if order.discount > 0 else ""
     pay = "Credit (khata)" if order.payment_mode == "credit" else "Cash on delivery"
     return t("confirm_order", ctx.lang, lines="\n".join(rows), total=rs(order.total), disc=disc, pay=pay)
@@ -969,8 +1090,8 @@ def resolve_decision(db: Session, d: Decision, action: str, note: str | None = N
             m = db.get(Message, d.payload["message_id"])
             d.status = "approved"
             db.flush()
-            media = (UPLOAD_DIR / m.media_path).read_bytes() if m.media_path else None
-            handle_inbound(db, m.phone, m.kind, m.text, media, m.media_mime, m.media_path, None, skip_duplicate_check=True)
+            handle_inbound(db, m.phone, m.kind, m.text, None, m.media_mime, None, None, skip_duplicate_check=True,
+                           media_name=m.media_path)
             result = "processed as a separate order"
     else:   # complaint / out_of_scope / price_dispute
         if note:

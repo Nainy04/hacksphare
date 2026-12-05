@@ -14,7 +14,7 @@ const COLUMNS: { key: string; title: string; ur: string; statuses: string[]; acc
 
 export function Board({ onOpen }: { onOpen: (id: number) => void }) {
   const qc = useQueryClient()
-  const { data: orders = [] } = useQuery({ queryKey: ['orders'], queryFn: api.orders, refetchInterval: 2500 })
+  const { data: orders = [] } = useQuery({ queryKey: ['orders'], queryFn: api.orders, refetchInterval: 4000 })
   const move = useMutation({
     mutationFn: ({ id, s }: { id: number; s: string }) => api.setStatus(id, s),
     onSuccess: () => qc.invalidateQueries(),
@@ -105,7 +105,7 @@ const DTYPE: Record<string, { icon: any; label: string }> = {
 }
 
 export function DecisionQueue({ onOpen, compact }: { onOpen: (id: number) => void; compact?: boolean }) {
-  const { data = [] } = useQuery({ queryKey: ['decisions'], queryFn: () => api.decisions(), refetchInterval: 2500 })
+  const { data = [] } = useQuery({ queryKey: ['decisions'], queryFn: () => api.decisions(), refetchInterval: 5000 })
   return (
     <div className="space-y-2.5">
       {data.length === 0 && (
@@ -166,7 +166,7 @@ function Btn({ children, onClick, primary }: { children: React.ReactNode; onClic
 }
 
 export function TodayPanel() {
-  const { data: d } = useQuery({ queryKey: ['dashboard'], queryFn: api.dashboard, refetchInterval: 4000 })
+  const { data: d } = useQuery({ queryKey: ['dashboard'], queryFn: api.dashboard, refetchInterval: 10000 })
   if (!d) return <div className="h-44 animate-pulse rounded-2xl bg-black/[0.04]" />
   return (
     <div className="space-y-5">

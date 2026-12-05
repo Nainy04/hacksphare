@@ -1,0 +1,5 @@
+# Optional: local speech-to-text on CPU (not needed on Vercel — Gemini hears voice notes itself).
+# Install with:  pip install -r requirements-voice.txt
+# The "tiny" model (~75 MB) downloads on first use into backend/storage/models.
+-r requirements.txt
+faster-whisper>=1.0

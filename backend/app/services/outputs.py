@@ -6,15 +6,6 @@ import io
 from datetime import date, datetime, time as dtime
 from urllib.parse import quote
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
-from reportlab.lib import colors
-from reportlab.lib.pagesizes import A5
-from reportlab.lib.units import mm
-from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.pdfgen import canvas
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -24,18 +15,33 @@ from .orders import LIVE
 from .replies import rs
 from .units import fmt_qty
 
-try:
-    import arabic_reshaper
-    from bidi.algorithm import get_display
-    _UR_FONT = config.FONT_DIR / "NotoNaskhArabic-Regular.ttf"
-    pdfmetrics.registerFont(TTFont("Naskh", str(_UR_FONT)))
-    HAS_URDU = True
-except Exception:   # pragma: no cover
-    HAS_URDU = False
+HAS_URDU = False
+_pdf_ready = False
+
+
+def _pdf_setup():
+    """Load reportlab and the Urdu font on first use only (keeps API cold starts fast)."""
+    global HAS_URDU, _pdf_ready
+    if _pdf_ready:
+        return
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    try:
+        import arabic_reshaper  # noqa: F401
+        from bidi.algorithm import get_display  # noqa: F401
+        pdfmetrics.registerFont(TTFont("Naskh", str(config.FONT_DIR / "NotoNaskhArabic-Regular.ttf")))
+        HAS_URDU = True
+    except Exception:   # pragma: no cover
+        HAS_URDU = False
+    _pdf_ready = True
 
 
 def ur(text: str) -> str:
-    return get_display(arabic_reshaper.reshape(text)) if HAS_URDU and text else (text or "")
+    if not (HAS_URDU and text):
+        return text or ""
+    import arabic_reshaper
+    from bidi.algorithm import get_display
+    return get_display(arabic_reshaper.reshape(text))
 
 
 # ------------------------------------------------------------------ WhatsApp
@@ -81,16 +87,19 @@ def whatsapp_link(phone: str, text: str) -> str:
 
 
 # ------------------------------------------------------------------ PDF invoice
-INK = colors.HexColor("#1F2A44")
-MUTED = colors.HexColor("#5B6573")
-RULE = colors.HexColor("#C9D6CF")
-MARGIN_RED = colors.HexColor("#B4232C")
-HILITE = colors.HexColor("#FFE36E")
-ADDED = colors.HexColor("#CDEFD6")
-REMOVED = colors.HexColor("#F6D2D2")
-
-
 def invoice_pdf(db: Session, order: Order, version: int | None = None) -> bytes:
+    _pdf_setup()
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A5
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen import canvas
+    INK = colors.HexColor("#1F2A44")
+    MUTED = colors.HexColor("#5B6573")
+    RULE = colors.HexColor("#C9D6CF")
+    MARGIN_RED = colors.HexColor("#B4232C")
+    HILITE = colors.HexColor("#FFE36E")
+    ADDED = colors.HexColor("#CDEFD6")
+    REMOVED = colors.HexColor("#F6D2D2")
     revs = {r.version: r for r in order.revisions}
     if not revs:
         raise ValueError("Order has no confirmed version yet")
@@ -242,11 +251,15 @@ def invoice_pdf(db: Session, order: Order, version: int | None = None) -> bytes:
 
 
 # ------------------------------------------------------------------ Excel exports
-HEAD = PatternFill("solid", fgColor="1F2A44")
-WARN = PatternFill("solid", fgColor="FDE2E2")
+def _fills():
+    from openpyxl.styles import PatternFill
+    return PatternFill("solid", fgColor="1F2A44"), PatternFill("solid", fgColor="FDE2E2")
 
 
 def _sheet(ws, headers: list[str], rows: list[list], widths: list[int] | None = None):
+    from openpyxl.styles import Alignment, Font
+    from openpyxl.utils import get_column_letter
+    HEAD, _ = _fills()
     ws.append(headers)
     for cell in ws[1]:
         cell.font = Font(bold=True, color="FFFFFF")
@@ -260,7 +273,9 @@ def _sheet(ws, headers: list[str], rows: list[list], widths: list[int] | None = 
 
 
 def stock_xlsx(db: Session) -> bytes:
+    from openpyxl import Workbook
     from .pricing import base_prices
+    _, WARN = _fills()
     wb = Workbook()
     ws = wb.active
     ws.title = "Stock"
@@ -289,6 +304,8 @@ def stock_xlsx(db: Session) -> bytes:
 
 
 def ledger_xlsx(db: Session, day: date | None = None) -> bytes:
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
     day = day or date.today()
     start, end = datetime.combine(day, dtime.min), datetime.combine(day, dtime.max)
     wb = Workbook()

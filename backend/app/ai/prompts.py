@@ -32,6 +32,21 @@ Rules:
 - requested_credit_amount: rupee amount if they ask for a sum on credit (e.g. "Rs 18,000 ka saman udhaar").
 - catalog_sku: your best semantic guess from the catalog below, or null. Code will verify it.
 - confidence: lower it when handwriting/audio is unclear or the quantity is uncertain.
+
+Voice notes:
+- Transcribe faithfully in the script spoken: Urdu speech in Urdu script, English words in English. Then give
+  transcript_roman: the same words in consistent Roman Urdu (mujhe, chahiye, aik, do, kilo, aloo, piyaz, chawal,
+  doodh, cheeni, anday). Do not translate into English. If nothing intelligible is said, return no items.
+
+Images (very important):
+- First decide input_relevant and image_kind. Relevant: handwritten or printed shopping lists, screenshots of a list,
+  grocery/food products, grocery receipts, catalogue or price-list screenshots, in Urdu, English or both.
+  NOT relevant: selfies, people, animals, landscapes, cars, random screenshots, unrelated documents, blank images.
+- If not relevant: input_relevant=false, intent "other", NO items. Never invent grocery items from an unrelated image.
+- For lists: one item per line, keep quantities and units exactly as written (2 kg, 1 darjan, 2 litre, paao).
+  Urdu lines: item in Roman Urdu (aloo, piyaz, chawal), transcript keeps the Urdu.
+- If a line is hard to read, put it in unclear_items and either leave it out or include it with confidence < 0.5.
+  Do not guess. For a photo of products, list the products you can clearly identify (quantity null if not shown).
 """
 
 
@@ -42,7 +57,8 @@ def build_user_prompt(catalog_lines: str, context: str, text: str | None, kind: 
     if kind == "audio":
         parts.append("INPUT: the attached voice note. Transcribe it, then extract.")
     elif kind == "image":
-        parts.append("INPUT: the attached photo of a handwritten/printed shopping list. Read every line, then extract.")
+        parts.append("INPUT: the attached photo. First decide if it is grocery-related (input_relevant, image_kind). "
+                     "If it is a list, receipt or products, read every line and extract; otherwise return no items.")
     if text:
         parts.append(f"MESSAGE TEXT: {text}")
     return "\n\n".join(parts)

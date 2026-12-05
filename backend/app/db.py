@@ -4,7 +4,6 @@ from contextlib import contextmanager
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
-from sqlalchemy.pool import NullPool
 
 from .config import DATABASE_URL, ON_VERCEL
 
@@ -13,8 +12,8 @@ engine = create_engine(
     DATABASE_URL,
     connect_args={"check_same_thread": False, "timeout": 30} if _is_sqlite else {},
     pool_pre_ping=True,
-    # serverless instances freeze between requests: don't keep idle Postgres connections around
-    **({"poolclass": NullPool} if ON_VERCEL and not _is_sqlite else {}),
+    # Vercel Fluid compute reuses warm instances: keep a small pool, recycle before the DB drops idle links
+    **({"pool_size": 3, "max_overflow": 4, "pool_recycle": 240, "pool_timeout": 10} if ON_VERCEL and not _is_sqlite else {}),
 )
 
 if _is_sqlite:

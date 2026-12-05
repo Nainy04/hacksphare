@@ -50,7 +50,10 @@ class AIResult:
 
 _client = None
 _lock = threading.Lock()
-_state = {"down_until": 0.0, "last_error": None, "last_ok_ms": None, "no_thinking": set()}
+_state = {"down_until": 0.0, "last_error": None, "last_ok_ms": None, "thinking": {}}
+# Fast-first order of thinking levels. Models differ (gemini-4-hydrogen rejects "minimal"); the first level a
+# model accepts is remembered per model, so the probe costs one quick 400 at most once per server instance.
+THINKING_LADDER = ["low", "minimal", "medium"]
 
 
 def client():
@@ -100,12 +103,31 @@ def _fatal_for_model(exc: Exception) -> bool:
     return _code(exc) in (400, 401, 403, 404) and "thinking" not in str(exc).lower()
 
 
+def _level(model: str) -> str | None:
+    if model in _state["thinking"]:
+        return _state["thinking"][model]
+    return config.GEMINI_THINKING_LEVEL or None
+
+
+def _next_level(model: str, rejected: str | None) -> str | None:
+    """Pick the next thinking level after `rejected` was refused; None means send no thinking config."""
+    ladder = [config.GEMINI_THINKING_LEVEL] + [l for l in THINKING_LADDER if l != config.GEMINI_THINKING_LEVEL]
+    ladder = [l for l in ladder if l]
+    tried = _state.setdefault("tried", {}).setdefault(model, set())
+    if rejected:
+        tried.add(rejected)
+    for l in ladder:
+        if l not in tried:
+            return l
+    return None
+
+
 def _gen_config(model: str, timeout_ms: int):
     kw = dict(system_instruction=SYSTEM_PROMPT, response_mime_type="application/json",
               response_schema=Extraction, temperature=0.1, max_output_tokens=2048,
               http_options=types.HttpOptions(timeout=timeout_ms))
-    level = config.GEMINI_THINKING_LEVEL
-    if level and model not in _state["no_thinking"]:
+    level = _level(model)
+    if level:
         kw["thinking_config"] = types.ThinkingConfig(thinking_level=level)
     return types.GenerateContentConfig(**kw)
 
@@ -123,22 +145,24 @@ def extract(*, text: str | None, kind: str, media: bytes | None, mime: str | Non
         contents.append(types.Part.from_bytes(data=media, mime_type=mime or ("audio/ogg" if kind == "audio" else "image/jpeg")))
     contents.append(prompt)
 
-    # media needs more time than text
-    budget = config.AI_BUDGET_S * (1.8 if media is not None else 1.0)
+    # media needs more time than text; part of the budget is reserved so the fallback model always gets a turn
+    is_media = media is not None
+    budget = config.AI_BUDGET_S * (1.8 if is_media else 1.0)
     deadline = time.perf_counter() + budget
     attempts: list[dict] = []
     models = [config.GEMINI_MODEL]
     if config.GEMINI_FALLBACK_MODEL and config.GEMINI_FALLBACK_MODEL != config.GEMINI_MODEL:
         models.append(config.GEMINI_FALLBACK_MODEL)
 
-    for model in models:
+    for mi, model in enumerate(models):
         tries = 0
+        reserve = (budget * 0.35) if mi < len(models) - 1 else 0.0
         while tries <= config.GEMINI_MAX_RETRIES:
-            remaining = deadline - time.perf_counter()
+            remaining = deadline - time.perf_counter() - reserve
             if remaining < 1.5:
-                attempts.append({"model": model, "ok": False, "error": f"latency budget {budget:.0f}s used up"})
+                attempts.append({"model": model, "ok": False, "error": f"time budget for this model used up ({budget:.0f}s total)"})
                 break
-            timeout_ms = int(min(config.GEMINI_TIMEOUT_S * (1.8 if media is not None else 1.0), remaining) * 1000)
+            timeout_ms = int(min(config.GEMINI_TIMEOUT_S * (1.6 if is_media else 1.0), remaining) * 1000)
             t0 = time.perf_counter()
             try:
                 resp = c.models.generate_content(model=model, contents=contents, config=_gen_config(model, timeout_ms))
@@ -147,7 +171,8 @@ def extract(*, text: str | None, kind: str, media: bytes | None, mime: str | Non
                 parsed = resp.parsed if isinstance(getattr(resp, "parsed", None), Extraction) else None
                 parsed = Extraction.model_validate(parsed.model_dump() if parsed else json.loads(raw))
                 um = resp.usage_metadata
-                attempts.append({"model": model, "ok": True, "ms": ms})
+                attempts.append({"model": model, "ok": True, "ms": ms, "thinking": _level(model)})
+                _state["thinking"][model] = _level(model)
                 _state["down_until"], _state["last_error"], _state["last_ok_ms"] = 0.0, None, ms
                 return AIResult(parsed, model,
                                 getattr(um, "prompt_token_count", None), getattr(um, "candidates_token_count", None),
@@ -159,9 +184,10 @@ def extract(*, text: str | None, kind: str, media: bytes | None, mime: str | Non
             except Exception as e:  # SDK / network errors
                 ms = int((time.perf_counter() - t0) * 1000)
                 msg = str(e)[:300]
-                attempts.append({"model": model, "ok": False, "ms": ms, "error": msg})
-                if "thinking" in msg.lower() and model not in _state["no_thinking"]:
-                    _state["no_thinking"].add(model)   # remember: this model rejects thinking_level
+                level = _level(model)
+                attempts.append({"model": model, "ok": False, "ms": ms, "error": msg, "thinking": level})
+                if "thinking" in msg.lower() and level is not None:
+                    _state["thinking"][model] = _next_level(model, level)   # e.g. MINIMAL refused -> try LOW
                     continue
                 if _fatal_for_model(e):
                     break

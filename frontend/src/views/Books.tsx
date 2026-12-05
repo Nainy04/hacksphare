@@ -24,7 +24,7 @@ export function Page({ title, ur, actions, children }: { title: string; ur: stri
 }
 
 export function OrdersView({ onOpen }: { onOpen: (id: number) => void }) {
-  const { data = [], isLoading } = useQuery({ queryKey: ['orders'], queryFn: api.orders, refetchInterval: 3000 })
+  const { data = [], isLoading } = useQuery({ queryKey: ['orders'], queryFn: api.orders, refetchInterval: 5000 })
   const [q, setQ] = useState('')
   const [st, setSt] = useState('')
   const rows = data.filter(o => (!st || o.status === st) && (`${o.id} ${o.customer.name} ${o.customer.phone}`.toLowerCase().includes(q.toLowerCase())))
@@ -65,7 +65,7 @@ export function OrdersView({ onOpen }: { onOpen: (id: number) => void }) {
 
 export function StockView() {
   const qc = useQueryClient()
-  const { data = [] } = useQuery({ queryKey: ['products'], queryFn: api.products, refetchInterval: 4000 })
+  const { data = [] } = useQuery({ queryKey: ['products'], queryFn: api.products, refetchInterval: 10000 })
   const [q, setQ] = useState('')
   const [lowOnly, setLowOnly] = useState(false)
   const [modalProduct, setModalProduct] = useState<Product | 'new' | null>(null)
@@ -418,7 +418,7 @@ function MovementsModal({ sku, onClose }: { sku: string; onClose: () => void }) 
 }
 
 export function CustomersView({ onOpen }: { onOpen: (id: number) => void }) {
-  const { data = [] } = useQuery({ queryKey: ['customers'], queryFn: api.customers, refetchInterval: 5000 })
+  const { data = [] } = useQuery({ queryKey: ['customers'], queryFn: api.customers, refetchInterval: 10000 })
   const [sel, setSel] = useState<number | null>(null)
   const [q, setQ] = useState('')
   const [showAdd, setShowAdd] = useState(false)
@@ -428,7 +428,7 @@ export function CustomersView({ onOpen }: { onOpen: (id: number) => void }) {
 
   const filtered = data.filter((x: any) => `${x.name ?? ''} ${x.phone} ${x.type}`.toLowerCase().includes(q.toLowerCase()))
   const id = sel ?? filtered[0]?.id ?? data[0]?.id
-  const { data: c } = useQuery({ queryKey: ['customer', id], queryFn: () => api.customer(id!), enabled: !!id, refetchInterval: 4000 })
+  const { data: c } = useQuery({ queryKey: ['customer', id], queryFn: () => api.customer(id!), enabled: !!id, refetchInterval: 8000 })
   const qc = useQueryClient()
   const [amt, setAmt] = useState('')
   const pay = useMutation({ mutationFn: () => api.payment(id!, Number(amt)), onSuccess: () => { setAmt(''); qc.invalidateQueries() } })
@@ -657,8 +657,8 @@ function LedgerTable({ rows, showCustomer }: { rows: any[]; showCustomer?: boole
 }
 
 export function KhataView() {
-  const { data = [] } = useQuery({ queryKey: ['ledger'], queryFn: api.ledger, refetchInterval: 4000 })
-  const { data: d } = useQuery({ queryKey: ['dashboard'], queryFn: api.dashboard, refetchInterval: 4000 })
+  const { data = [] } = useQuery({ queryKey: ['ledger'], queryFn: api.ledger, refetchInterval: 8000 })
+  const { data: d } = useQuery({ queryKey: ['dashboard'], queryFn: api.dashboard, refetchInterval: 10000 })
   return (
     <Page title="Khata & Daily Sales" ur="کھاتہ" actions={<a href="/api/export/ledger.xlsx" className="inline-flex items-center gap-1.5 rounded-xl bg-spine px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-spine-deep"><Download className="size-4" />Sales &amp; credit ledger (.xlsx)</a>}>
       {d && <div className="grid gap-4 lg:grid-cols-[1fr_320px]">

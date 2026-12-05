@@ -2,15 +2,28 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertCircle, ArrowUp, CheckCircle2, Circle, Copy, FileText, ImagePlus, Mic, Paperclip, Search, Settings, SquarePen, Square, X } from 'lucide-react'
 import clsx from 'clsx'
-import { api, type Msg, type Trace, type WaConversation, type WaStatus } from '../api'
+import { api, type Analysis, type Msg, type Trace, type WaConversation, type WaStatus } from '../api'
+import { InputReview, type ConfirmPayload } from '../components/InputReview'
+import { MAX_RECORDING_S, startRecording, type Recording } from '../lib/audio'
+import { preparePhoto, uploadWithProgress } from '../lib/media'
 import { validatePhone, prettyPhone, PHONE_HELP } from '../lib/phone'
 import { WaText } from '../components/Phone'
 
 type Props = { onOpenTrace: (id: number) => void; onRun: (t: Trace | null, busy: boolean) => void }
 
+type Capture =
+  | { stage: 'idle' }
+  | { stage: 'recording'; startedAt: number }
+  | { stage: 'uploading'; kind: 'audio' | 'image'; pct: number; preview?: string }
+  | { stage: 'reading'; kind: 'audio' | 'image'; since: number; preview?: string }
+  | { stage: 'review'; a: Analysis }
+  | { stage: 'error'; message: string; retry?: () => void; retryLabel?: string }
+
+const fmtTime = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` }
+
 export function WhatsAppView({ onOpenTrace, onRun }: Props) {
-  const { data: status } = useQuery({ queryKey: ['wa-status'], queryFn: api.whatsappStatus, refetchInterval: 15000 })
-  const { data: convs = [] } = useQuery({ queryKey: ['wa-convs'], queryFn: api.whatsappConversations, refetchInterval: 3000 })
+  const { data: status } = useQuery({ queryKey: ['wa-status'], queryFn: api.whatsappStatus, refetchInterval: 30000 })
+  const { data: convs = [] } = useQuery({ queryKey: ['wa-convs'], queryFn: api.whatsappConversations, refetchInterval: 5000 })
   const [active, setActive] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [showNew, setShowNew] = useState(false)
@@ -135,15 +148,18 @@ function Tag({ children, active }: { children: React.ReactNode; active: boolean 
 /* ------------------------------------------------------------------ thread */
 function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; conv?: WaConversation; status?: WaStatus } & Props) {
   const qc = useQueryClient()
-  const { data } = useQuery({ queryKey: ['messages', phone], queryFn: () => api.messages(phone), refetchInterval: 2000 })
+  const { data } = useQuery({ queryKey: ['messages', phone], queryFn: () => api.messages(phone), refetchInterval: 3000 })
   const messages = useMemo(() => data?.messages ?? [], [data?.messages])
   const [mode, setMode] = useState<'shop' | 'customer'>('shop')
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<{ tone: 'info' | 'error'; text: string } | null>(null)
-  const [recording, setRecording] = useState(false)
-  const recRef = useRef<MediaRecorder | null>(null)
-  const chunks = useRef<Blob[]>([])
+  const [cap, setCap] = useState<Capture>({ stage: 'idle' })
+  const [dragging, setDragging] = useState(false)
+  const [level, setLevel] = useState(0)
+  const [now, setNow] = useState(Date.now())
+  const recRef = useRef<Recording | null>(null)
+  const uploadRef = useRef<(() => void) | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const imgInput = useRef<HTMLInputElement>(null)
   const audInput = useRef<HTMLInputElement>(null)
@@ -153,6 +169,15 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
   const needsTemplate = connected && !(data?.window_open ?? conv?.window_open)
 
   useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight }) }, [messages.length, busy])
+  useEffect(() => {
+    if (cap.stage !== 'recording' && cap.stage !== 'reading') return
+    const t = setInterval(() => setNow(Date.now()), 200)
+    return () => clearInterval(t)
+  }, [cap.stage])
+  useEffect(() => {
+    if (cap.stage === 'recording' && now - cap.startedAt >= MAX_RECORDING_S * 1000) stopMic()
+  })   // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => { recRef.current?.cancel(); uploadRef.current?.() }, [])
 
   const toggleAi = useMutation({ mutationFn: () => api.whatsappAi(phone, !aiPaused), onSuccess: () => qc.invalidateQueries() })
   const template = useMutation({
@@ -180,26 +205,84 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
     finally { setBusy(false); if (mode === 'customer') onRun(tr, false) }
   }
 
-  async function toggleRecord() {
-    if (recording) { recRef.current?.stop(); return }
+  // ------------------------------------------------ voice & photo: capture -> upload -> review -> confirm
+  async function startMic() {
+    setNote(null); setMode('customer')
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      const mime = MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4'
-      const rec = new MediaRecorder(stream, { mimeType: mime })
-      chunks.current = []
-      rec.ondataavailable = e => { if (e.data.size > 0) chunks.current.push(e.data) }
-      rec.onstop = () => {
-        stream.getTracks().forEach(x => x.stop()); setRecording(false)
-        send(null, new Blob(chunks.current, { type: mime }), mime === 'audio/webm' ? 'voice-note.webm' : 'voice-note.m4a')
-      }
-      rec.start(); recRef.current = rec; setRecording(true)
-    } catch { setNote({ tone: 'error', text: 'Microphone access was blocked. Allow it in the browser, or attach an audio file.' }) }
+      const rec = await startRecording(v => setLevel(v))
+      recRef.current = rec
+      setCap({ stage: 'recording', startedAt: rec.startedAt })
+    } catch (e: any) {
+      setCap({ stage: 'error', message: e.message, retry: startMic })
+    }
   }
+  async function stopMic() {
+    const rec = recRef.current
+    if (!rec) return
+    recRef.current = null
+    const blob = await rec.stop()
+    if ((blob.size - 44) / 32000 < 0.6) { setCap({ stage: 'error', message: 'That was too short. Hold the mic button, say your order, then stop.', retry: startMic }); return }
+    analyze(blob, 'voice-note.wav', 'audio')
+  }
+  function cancelMic() { recRef.current?.cancel(); recRef.current = null; setCap({ stage: 'idle' }) }
+
+  async function pickPhoto(file: File) {
+    setNote(null); setMode('customer')
+    try {
+      const { blob, previewUrl } = await preparePhoto(file)
+      analyze(blob, 'photo.jpg', 'image', previewUrl, () => pickPhoto(file))
+    } catch (e: any) {
+      setCap({ stage: 'error', message: e.message, retry: () => imgInput.current?.click(), retryLabel: 'Choose another photo' })
+    }
+  }
+  function pickAudioFile(file: File) {
+    setNote(null); setMode('customer')
+    if (file.size > 8 * 1024 * 1024) { setCap({ stage: 'error', message: 'That recording is larger than 8 MB. Please send one under 2 minutes.' }); return }
+    analyze(file, file.name, 'audio', undefined, () => pickAudioFile(file))
+  }
+  function analyze(blob: Blob, filename: string, kind: 'audio' | 'image', preview?: string, again?: () => void) {
+    const fd = new FormData()
+    fd.append('phone', phone)
+    fd.append('file', blob, filename)
+    setCap({ stage: 'uploading', kind, pct: 0, preview })
+    const h = uploadWithProgress<Analysis>('/api/inputs/analyze', fd, pct =>
+      setCap(c => (c.stage === 'uploading' ? (pct >= 100 ? { stage: 'reading', kind, since: Date.now(), preview } : { ...c, pct }) : c)))
+    uploadRef.current = h.abort
+    h.promise.then(a => { setCap({ stage: 'review', a }); qc.invalidateQueries({ queryKey: ['traces'] }) })
+      .catch(e => { if (e?.name !== 'AbortError') setCap({ stage: 'error', message: e.message, retry: again ?? (() => analyze(blob, filename, kind, preview)) }) })
+      .finally(() => { uploadRef.current = null })
+  }
+  async function confirmReview(a: Analysis, p: ConfirmPayload) {
+    setBusy(true); onRun(null, true)
+    let tr: Trace | null = null
+    try {
+      const res = await api.confirmInput({ analysis_id: a.analysis_id, phone, ...p })
+      if (res.trace_id) tr = await api.trace(res.trace_id)
+      setCap({ stage: 'idle' })
+      qc.invalidateQueries()
+    } catch (e: any) { setNote({ tone: 'error', text: e.message }) }
+    finally { setBusy(false); onRun(tr, false) }
+  }
+  function onDrop(e: React.DragEvent) {
+    e.preventDefault(); setDragging(false)
+    const f = e.dataTransfer.files?.[0]
+    if (!f) return
+    if (f.type.startsWith('audio/') || /\.(ogg|opus|m4a|mp3|wav|flac|aac)$/i.test(f.name)) pickAudioFile(f)
+    else pickPhoto(f)
+  }
+  const capturing = cap.stage !== 'idle'
 
   const groups = groupByDay(messages)
 
   return (
-    <section className="flex min-h-0 flex-col">
+    <section className="relative flex min-h-0 flex-col"
+      onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true) } }}
+      onDragLeave={e => { if (e.currentTarget === e.target) setDragging(false) }} onDrop={onDrop}>
+      {dragging && (
+        <div className="pointer-events-none absolute inset-2 z-20 grid place-items-center rounded-2xl border-2 border-dashed border-pen bg-pen-soft/80 text-[15px] font-semibold text-pen">
+          Drop a photo of the list or a voice note
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-rule px-5 py-3">
         <div className="flex min-w-0 items-center gap-3">
           <Avatar name={conv?.name ?? null} phone={phone} size={36} />
@@ -257,6 +340,35 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
         </div>
       )}
 
+      {cap.stage === 'review' && (
+        <InputReview a={cap.a} busy={busy} onConfirm={p => confirmReview(cap.a, p)} onDiscard={() => setCap({ stage: 'idle' })}
+          onRetake={() => { setCap({ stage: 'idle' }); imgInput.current?.click() }} />
+      )}
+      {(cap.stage === 'uploading' || cap.stage === 'reading') && (
+        <div className="mx-4 mb-2 flex items-center gap-3 rounded-2xl border border-rule bg-sheet p-3 shadow-card" role="status" aria-live="polite">
+          {cap.preview ? <img src={cap.preview} alt="" className="size-11 rounded-lg object-cover" />
+            : <span className="grid size-11 place-items-center rounded-lg bg-pen-soft text-pen"><Mic className="size-5" /></span>}
+          <div className="min-w-0 flex-1">
+            <div className="text-[13.5px] font-medium">
+              {cap.stage === 'uploading' ? `Uploading… ${cap.pct}%` : cap.kind === 'image' ? 'Reading your list…' : 'Listening to your voice note…'}
+              {cap.stage === 'reading' && <span className="ml-1 text-muted">{Math.max(0, Math.round((now - cap.since) / 1000))} s</span>}
+            </div>
+            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-black/[0.06]">
+              <div className={clsx('h-full rounded-full bg-pen transition-all', cap.stage === 'reading' && 'scanning w-full bg-pen/30')}
+                style={cap.stage === 'uploading' ? { width: `${cap.pct}%` } : undefined} />
+            </div>
+          </div>
+          <button onClick={() => { uploadRef.current?.(); setCap({ stage: 'idle' }) }} className="text-[13px] font-medium text-pen">Cancel</button>
+        </div>
+      )}
+      {cap.stage === 'error' && (
+        <div role="alert" className="mx-4 mb-2 flex items-start gap-2 rounded-xl bg-[#ffebee] px-3 py-2.5 text-[13px] text-margin">
+          <span className="flex-1">{cap.message}</span>
+          {cap.retry && <button onClick={cap.retry} className="shrink-0 font-semibold underline">{cap.retryLabel ?? 'Try again'}</button>}
+          <button onClick={() => setCap({ stage: 'idle' })} aria-label="Dismiss"><X className="size-4" /></button>
+        </div>
+      )}
+
       <div className="border-t border-rule px-4 pb-3 pt-2.5">
         <div className="mb-2 flex items-center justify-between gap-2">
           <Segmented value={mode} onChange={v => { setMode(v as 'shop' | 'customer'); setNote(null) }}
@@ -265,29 +377,46 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
             {mode === 'shop' ? (connected ? 'Goes to their WhatsApp' : 'Saved in Sauda (WhatsApp not connected)') : 'Runs the AI as if the customer sent it'}
           </span>
         </div>
+        {cap.stage === 'recording' ? (
+          <div className="flex h-[38px] items-center gap-3 rounded-[19px] bg-[#ffebee] pl-3 pr-1" role="status" aria-live="polite">
+            <span className="rec size-2.5 rounded-full bg-[#ff3b30]" />
+            <span className="w-24 text-[13.5px] font-medium tabular-nums text-ink">
+              {fmtTime(now - cap.startedAt)} <span className="text-muted">/ {fmtTime(MAX_RECORDING_S * 1000)}</span>
+            </span>
+            <span className="flex h-5 flex-1 items-center gap-[3px]" aria-hidden>
+              {Array.from({ length: 24 }, (_, i) => (
+                <span key={i} className="w-[3px] rounded-full bg-[#ff3b30]/70 transition-all"
+                  style={{ height: `${Math.max(3, Math.min(20, level * 140 * (0.55 + 0.45 * Math.abs(Math.sin(i * 1.7 + now / 180)))))}px` }} />
+              ))}
+            </span>
+            <button onClick={cancelMic} className="h-7 rounded-full px-3 text-[13px] font-medium text-muted hover:text-ink">Cancel</button>
+            <button onClick={stopMic} aria-label="Stop and review" className="flex h-7 items-center gap-1.5 rounded-full bg-[#ff3b30] px-3 text-[13px] font-semibold text-white">
+              <Square className="size-3 fill-white" /> Stop
+            </button>
+          </div>
+        ) : (
         <div className="flex items-end gap-2">
-          {mode === 'customer' && (
-            <div className="flex gap-1 pb-0.5">
-              <IconBtn label="Attach list photo" onClick={() => imgInput.current?.click()}><ImagePlus className="size-[18px]" /></IconBtn>
-              <IconBtn label="Attach voice note" onClick={() => audInput.current?.click()}><Paperclip className="size-[18px]" /></IconBtn>
-              <IconBtn label={recording ? 'Stop and send' : 'Record voice note'} onClick={toggleRecord} active={recording}>
-                {recording ? <Square className="rec size-4" /> : <Mic className="size-[18px]" />}
-              </IconBtn>
-            </div>
-          )}
+          <div className="flex gap-1 pb-0.5">
+            <IconBtn label="Send a photo of the list (as the customer)" onClick={() => { setMode('customer'); imgInput.current?.click() }}><ImagePlus className="size-[18px]" /></IconBtn>
+            <IconBtn label="Attach a voice note file (as the customer)" onClick={() => { setMode('customer'); audInput.current?.click() }}><Paperclip className="size-[18px]" /></IconBtn>
+            <IconBtn label="Record a voice order (as the customer)" onClick={startMic}><Mic className="size-[18px]" /></IconBtn>
+          </div>
           <div className="flex min-h-[36px] flex-1 items-end rounded-[18px] border border-rule bg-sheet pl-3.5 pr-1 focus-within:border-pen/60">
             <textarea value={text} onChange={e => setText(e.target.value)} rows={1} disabled={busy}
               onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(text) } }}
               placeholder={mode === 'shop' ? 'Message' : 'Type as the customer, e.g. 2 kg chawal'} aria-label="Message"
               className="max-h-32 min-w-0 flex-1 resize-none bg-transparent py-[7px] text-[14px] outline-none placeholder:text-muted/80" />
-            <button onClick={() => send(text)} disabled={busy || !text.trim()} aria-label="Send"
+            <button onClick={() => send(text)} disabled={busy || capturing || !text.trim()} aria-label="Send"
               className="mb-1 grid size-7 shrink-0 place-items-center rounded-full bg-pen text-white transition-opacity disabled:opacity-30">
               <ArrowUp className="size-4" strokeWidth={2.5} />
             </button>
           </div>
         </div>
-        <input ref={imgInput} type="file" accept="image/*" hidden onChange={e => { const f = e.target.files?.[0]; if (f) send(text || null, f, f.name); e.target.value = '' }} />
-        <input ref={audInput} type="file" accept="audio/*,.ogg,.opus,.m4a,.mp3,.wav" hidden onChange={e => { const f = e.target.files?.[0]; if (f) send(text || null, f, f.name); e.target.value = '' }} />
+        )}
+        <input ref={imgInput} type="file" accept="image/jpeg,image/png,image/webp" capture="environment" hidden
+          onChange={e => { const f = e.target.files?.[0]; if (f) pickPhoto(f); e.target.value = '' }} />
+        <input ref={audInput} type="file" accept="audio/*,.ogg,.opus,.m4a,.mp3,.wav" hidden
+          onChange={e => { const f = e.target.files?.[0]; if (f) pickAudioFile(f); e.target.value = '' }} />
       </div>
     </section>
   )

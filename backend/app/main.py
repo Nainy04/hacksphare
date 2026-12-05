@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 import logging
 import re
 from collections import Counter
@@ -55,10 +57,40 @@ def startup():
     WA.start_outbox(SessionLocal)
 
 
+_ai_sync = {"at": 0.0}
+_ENV_KEY = bool(config.GEMINI_API_KEY)
+
+
+def sync_ai_settings() -> None:
+    """Environment variables win. Otherwise use the key/model saved from the dashboard (shared via the DB)."""
+    if time.time() - _ai_sync["at"] < 30:
+        return
+    _ai_sync["at"] = time.time()
+    try:
+        with SessionLocal() as db:
+            key = WA.get_setting(db, "gemini_api_key").strip()
+            model = WA.get_setting(db, "gemini_model").strip()
+            fb = WA.get_setting(db, "gemini_fallback_model").strip()
+    except Exception:
+        return
+    changed = False
+    if not _ENV_KEY and key and key != config.GEMINI_API_KEY:
+        config.GEMINI_API_KEY, changed = key, True
+    if model and not os.getenv("GEMINI_MODEL") and model != config.GEMINI_MODEL:
+        config.GEMINI_MODEL, changed = model, True
+    if fb and not os.getenv("GEMINI_FALLBACK_MODEL") and fb != config.GEMINI_FALLBACK_MODEL:
+        config.GEMINI_FALLBACK_MODEL, changed = fb, True
+    if changed:
+        gemini.reset_client()
+
+
 @app.middleware("http")
 async def deliver_whatsapp_after_writes(request: Request, call_next):
     """After any request that can create outbound messages, push them to WhatsApp before returning.
     Works the same on a long-running server and on Vercel Functions (which have no background threads)."""
+    if request.url.path.startswith("/api/"):
+        from starlette.concurrency import run_in_threadpool
+        await run_in_threadpool(sync_ai_settings)
     response = await call_next(request)
     path = request.url.path
     if (request.method in ("POST", "PATCH", "PUT", "DELETE") and path.startswith("/api/")
@@ -158,31 +190,9 @@ async def chat_send(phone: str = Form(...), text: str | None = Form(None), clien
     kind = "text"
     if file is not None and file.filename:
         media = await file.read()
-        if len(media) > MAX_UPLOAD:
-            raise HTTPException(413, "File too large (max 15 MB)")
         filename = file.filename
-        ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-        mime = (file.content_type or "").split(";")[0].strip().lower()
-        if mime.startswith("audio") or ext in AUDIO_EXT:
-            kind = "audio"
-            audio_map = {"mp3": "audio/mpeg", "m4a": "audio/mp4", "opus": "audio/ogg", "ogg": "audio/ogg",
-                         "wav": "audio/wav", "webm": "audio/webm", "aac": "audio/aac", "flac": "audio/flac", "amr": "audio/amr"}
-            if mime in ("audio/x-m4a", "audio/m4a", "audio/mp4a-latm"):
-                mime = "audio/mp4"
-            elif mime == "audio/opus":
-                mime = "audio/ogg"
-            elif mime == "audio/mp3":
-                mime = "audio/mpeg"
-            elif not mime.startswith("audio"):
-                mime = audio_map.get(ext, "audio/ogg")
-        elif mime.startswith("image") or ext in IMAGE_EXT:
-            kind = "image"
-            if mime == "image/jpg":
-                mime = "image/jpeg"
-            elif not mime.startswith("image"):
-                mime = f"image/{'jpeg' if ext in ('jpg', 'jpeg') else ext}"
-        else:
-            raise HTTPException(415, "Send a voice note (audio) or a photo (image)")
+        kind = media_kind(media)
+        mime = (file.content_type or "").split(";")[0].strip().lower() or None
     if not media and not (text or "").strip():
         raise HTTPException(422, "Empty message")
     try:
@@ -192,6 +202,49 @@ async def chat_send(phone: str = Form(...), text: str | None = Form(None), clien
     from starlette.concurrency import run_in_threadpool
     return await run_in_threadpool(agent.handle_inbound, db, phone, kind, (text or "").strip() or None, media, mime,
                                    filename, client_msg_id)
+
+
+def media_kind(raw: bytes) -> str:
+    """Image or voice note, decided from the file's bytes (not its name or declared type)."""
+    from .services.media import sniff_audio, sniff_image
+    if len(raw) > 15 * 1024 * 1024:
+        raise HTTPException(413, "That file is larger than 15 MB. Please send a smaller photo or a shorter voice note.")
+    if sniff_image(raw):
+        return "image"
+    if sniff_audio(raw):
+        return "audio"
+    raise HTTPException(415, "That file isn't a photo (JPG, PNG, WEBP) or a voice recording (WAV, OGG, MP3, M4A).")
+
+
+@app.post("/api/inputs/analyze")
+async def inputs_analyze(phone: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
+    """Read a voice note or photo for review. Nothing is ordered until /api/inputs/confirm."""
+    raw = await file.read()
+    kind = media_kind(raw)
+    from starlette.concurrency import run_in_threadpool
+    from .services import inputs
+    try:
+        return await run_in_threadpool(inputs.analyze, db, phone, kind, raw)
+    except inputs.InputError as e:
+        raise HTTPException(e.status, e.message)
+
+
+class ConfirmIn(BaseModel):
+    analysis_id: str
+    phone: str
+    text: str | None = None
+    items: list[dict] | None = None
+
+
+@app.post("/api/inputs/confirm")
+async def inputs_confirm(body: ConfirmIn, db: Session = Depends(get_db)):
+    """Customer reviewed the recognised items: put them into the normal order workflow."""
+    from starlette.concurrency import run_in_threadpool
+    from .services import inputs
+    try:
+        return await run_in_threadpool(inputs.confirm, db, body.analysis_id, body.phone, body.text, body.items)
+    except inputs.InputError as e:
+        raise HTTPException(e.status, e.message)
 
 
 @app.get("/api/chat/{phone}/messages")
@@ -212,7 +265,11 @@ def chat_messages(phone: str, db: Session = Depends(get_db)):
 
 
 @app.get("/api/media/{name}")
-def media(name: str):
+def media(name: str, db: Session = Depends(get_db)):
+    from .models import MediaFile
+    mf = db.get(MediaFile, name)
+    if mf:
+        return Response(mf.data, media_type=mf.mime, headers={"Cache-Control": "private, max-age=86400"})
     path = (config.UPLOAD_DIR / name).resolve()
     if config.UPLOAD_DIR.resolve() not in path.parents or not path.exists():
         raise HTTPException(404)
@@ -707,7 +764,7 @@ class AISettingsIn(BaseModel):
 
 
 @app.post("/api/settings/ai")
-def save_ai_settings(body: AISettingsIn):
+def save_ai_settings(body: AISettingsIn, db: Session = Depends(get_db)):
     if body.api_key is not None and body.api_key.strip():
         config.GEMINI_API_KEY = body.api_key.strip()
     if body.model is not None and body.model.strip():
@@ -715,6 +772,13 @@ def save_ai_settings(body: AISettingsIn):
     if body.fallback_model is not None and body.fallback_model.strip():
         config.GEMINI_FALLBACK_MODEL = body.fallback_model.strip()
     gemini.reset_client()
+    # persist in the database too: on Vercel each instance has its own memory, the DB is shared
+    if body.api_key and body.api_key.strip():
+        WA.set_setting(db, "gemini_api_key", body.api_key.strip())
+    WA.set_setting(db, "gemini_model", config.GEMINI_MODEL)
+    WA.set_setting(db, "gemini_fallback_model", config.GEMINI_FALLBACK_MODEL)
+    db.commit()
+    _ai_sync["at"] = time.time()
 
     env_path = config.ROOT / ".env"
     lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []

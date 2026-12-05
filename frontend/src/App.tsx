@@ -33,9 +33,9 @@ export default function App() {
   const [trace, setTrace] = useState<number | null>(null)
   const [showAiModal, setShowAiModal] = useState(false)
   const [run, setRun] = useState<{ t: Trace | null; busy: boolean }>({ t: null, busy: false })
-  const { data: health } = useQuery({ queryKey: ['health'], queryFn: api.health, refetchInterval: 15000 })
-  const { data: decisions = [] } = useQuery({ queryKey: ['decisions'], queryFn: () => api.decisions(), refetchInterval: 2500 })
-  const { data: products = [] } = useQuery({ queryKey: ['products'], queryFn: api.products, refetchInterval: 6000 })
+  const { data: health } = useQuery({ queryKey: ['health'], queryFn: api.health, refetchInterval: 30000 })
+  const { data: decisions = [] } = useQuery({ queryKey: ['decisions'], queryFn: () => api.decisions(), refetchInterval: 5000 })
+  const { data: products = [] } = useQuery({ queryKey: ['products'], queryFn: api.products, refetchInterval: 15000 })
   const lowCount = products.filter(p => p.low).length
   const openTrace = (id: number) => { setTrace(id); setView('trace') }
   const badge: Record<string, number> = { counter: decisions.length, stock: lowCount }

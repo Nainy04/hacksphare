@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, date
 
-from sqlalchemy import (JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text,
+from sqlalchemy import (JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, LargeBinary, String, Text,
                         UniqueConstraint, Index)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -232,3 +232,28 @@ class WaDelivery(Base):
     status: Mapped[str] = mapped_column(String(20), default="queued")
     error: Mapped[str | None] = mapped_column(String(400), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class MediaFile(Base):
+    """Processed customer media (compressed JPEG / audio). Kept in the database so every server instance
+    (including Vercel Functions, whose disks are per-instance) can serve it."""
+    __tablename__ = "media_files"
+    name: Mapped[str] = mapped_column(String(80), primary_key=True)
+    mime: Mapped[str] = mapped_column(String(60))
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    size: Mapped[int] = mapped_column(Integer, default=0)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
+
+class MediaAnalysis(Base):
+    """Result of reading a voice note or photo, shown to the customer for review before it becomes an order."""
+    __tablename__ = "media_analyses"
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    phone: Mapped[str] = mapped_column(String(40), index=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    media_name: Mapped[str] = mapped_column(String(80))
+    extraction: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    preview: Mapped[dict] = mapped_column(JSON, default=dict)
+    trace_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    used: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)

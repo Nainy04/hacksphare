@@ -81,6 +81,8 @@ export const api = {
   reset: () => req<any>('/api/admin/reset', { method: 'POST' }),
   aiSettings: () => req<any>('/api/settings/ai'),
   saveAiSettings: (body: { api_key?: string; model?: string; fallback_model?: string }) => req<any>('/api/settings/ai', json('POST', body)),
+  confirmInput: (body: { analysis_id: string; phone: string; text?: string; items?: { sku: string; qty: number; item?: string; raw_text?: string }[] }) =>
+    req<any>('/api/inputs/confirm', json('POST', body)),
   whatsappStatus: () => req<WaStatus>('/api/whatsapp/status'),
   whatsappConfig: (body: Partial<{ phone_number_id: string; access_token: string; app_secret: string; template_name: string; template_lang: string; public_url: string; verify_token: string }>) =>
     req<WaStatus>('/api/whatsapp/config', json('POST', body)),
@@ -118,4 +120,16 @@ export type WaStatus = {
 export type WaConversation = {
   phone: string; pretty: string; name: string | null; type: string; balance: number; credit_limit: number
   last_text: string; last_at: string | null; last_dir: string | null; linked: boolean; window_open: boolean; ai_paused: boolean
+}
+
+export type AnalysisItem = {
+  raw_text: string; item: string; qty: number | null; unit: string | null; confidence: number; uncertain: boolean
+  status: 'ok' | 'choose' | 'not_in_catalog' | 'needs_quantity' | 'check_unit' | 'out_of_stock' | 'low_stock'
+  sku: string | null; name: string | null; price: number | null; line_total: number | null; stock: number | null
+  candidates: { sku: string; name: string; price: number; unit: string }[]
+}
+export type Analysis = {
+  analysis_id: string; kind: 'audio' | 'image'; media_url: string; media: any; relevant: boolean; image_kind: string | null
+  transcript: string; transcript_roman: string; language: string | null; items: AnalysisItem[]; unclear_items: string[]
+  message: string | null; requires_confirmation: boolean; trace_id: number; ai: { mode: string; model: string | null; total_tokens: number | null; latency_ms: number | null }
 }

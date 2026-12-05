@@ -41,11 +41,15 @@ EPHEMERAL_DB = ON_VERCEL and DATABASE_URL.startswith("sqlite")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
 GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash")
-# "minimal" keeps extraction fast; set GEMINI_FAST_THINKING=low for harder inputs, "" to disable
-GEMINI_THINKING_LEVEL = os.getenv("GEMINI_FAST_THINKING", "minimal")
+# Thinking level for extraction. "low" is fast and supported by Gemini 3/4 models; if a model refuses a level the
+# service steps through the others automatically. "" sends no thinking config (model default, usually slower).
+GEMINI_THINKING_LEVEL = os.getenv("GEMINI_FAST_THINKING", "low")
 GEMINI_TIMEOUT_S = min(float(os.getenv("GEMINI_TIMEOUT_S", "12")), 15.0)
 GEMINI_MAX_RETRIES = min(int(os.getenv("GEMINI_MAX_RETRIES", "1")), 1)
-AI_BUDGET_S = float(os.getenv("AI_BUDGET_S", "15"))        # max wait for the model per text message
+AI_BUDGET_S = float(os.getenv("AI_BUDGET_S", "16"))        # max wait for the model per text message (x1.8 for media)
+# Speech-to-text: auto (Gemini, local Whisper when Gemini is unavailable) | whisper | gemini
+STT_ENGINE = os.getenv("STT_ENGINE", "auto").strip().lower()
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "tiny")
 AI_COOLDOWN_S = float(os.getenv("AI_COOLDOWN_S", "30"))     # skip the model this long after a failure
 
 # ---- WhatsApp (Meta Cloud API) -----------------------------------------

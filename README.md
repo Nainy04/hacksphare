@@ -26,7 +26,8 @@ python run.py                   # open http://localhost:8000
 * The built dashboard is included in `frontend/dist`, so Node.js is **not** needed to run the app.
 * You can also set or change the Gemini key and model from the **AI settings** window in the dashboard.
 * With no key the app still works for text messages. It uses a clearly labelled **rule fallback**: the trace
-  shows `fallback_rules` and zero tokens. Voice notes and photos need Gemini, and the app says so to the customer.
+  shows `fallback_rules` and zero tokens. Photos need Gemini. Voice notes need Gemini, or the optional local
+  Whisper model (`pip install -r requirements-voice.txt`). The app tells the customer plainly when it can't read one.
 
 To change the UI: `cd frontend && npm install && npm run dev` (port 5173, sends `/api` to port 8000), then `npm run build`.
 
@@ -36,6 +37,7 @@ To change the UI: `cd frontend && npm install && npm run dev` (port 5173, sends 
 python tests/test_scenarios.py     # the brief's judging sequence, end to end
 python tests/test_edge_cases.py    # 41 edge-case checks (units, memory, pricing, credit, risk, edits, webhook)
 python tests/test_whatsapp.py      # 27 WhatsApp checks with Meta mocked (validation, templates, delivery, receipts, AI switch, signatures)
+python tests/test_media_inputs.py  # 55 voice & photo checks with Gemini mocked (validation, relevance, review, confirm, thinking fallback)
 ```
 
 ---
@@ -52,6 +54,43 @@ python tests/test_whatsapp.py      # 27 WhatsApp checks with Meta mocked (valida
 | **Khata** | Daily sales, sales by hour, credit ledger, sales & credit ledger export (.xlsx) |
 | **AI Activity** | Per message: input, transcript, extracted JSON, every pipeline step with timing, risk flags, model and real token counts |
 | **Import Data** | Catalog CSV, stock CSV, customer records (JSON/CSV), message batches (JSONL); reset to the files in `data/` |
+
+## Voice notes and photos
+
+Both go through the **same** pipeline as text: one extraction, the same catalog matching, the same pricing,
+stock and risk rules, and the same order and cart. **Nothing is ordered until someone confirms.**
+
+```
+voice:  mic → permission → record (max 60 s, live level + timer) → 16 kHz WAV in the browser → upload
+        → size/format/duration/silence checks → Gemini hears it (or local Whisper) → language detected
+        → Urdu script written as Roman Urdu (not translated) → items → review panel → "Confirm and add to cart"
+photo:  pick / camera / drag-drop → type, size and real-image checks → EXIF rotation, resize ≤1600 px, JPEG
+        → upload with progress → blank check → Gemini reads it and first decides "is this a grocery list?"
+        → items with quantities and units → review panel → edit / remove / add → "Confirm and add to cart"
+```
+
+**The review panel** (Messages → *Test as customer*): shows the editable Roman Urdu transcript (with the Urdu
+original), or the text read from the photo, and every detected item with a quantity stepper, its unit, its price,
+a remove button and the customer's own words. Items get a badge when they need attention: *Choose one*,
+*Not sold here*, *Add quantity*, *Out of stock*, *Unclear, please check*. Words the model couldn't read are
+listed, never guessed. Confirming does **not** call the model again: the reviewed items go straight into the
+normal order flow, which then asks the usual final "Confirm?".
+
+**Not a grocery list?** A selfie, a screenshot or a blank page gets exactly:
+*"Sorry, I couldn't identify a grocery list or grocery items in this image. Please upload a picture of your
+shopping list or tell me what you need."* (and the Roman Urdu version on WhatsApp). Nothing is added.
+
+**Clear errors**, never a silent failure: microphone blocked or missing, recording too short or silent, file too
+big (photos 15 MB, voice 8 MB, recordings 60 s), not really an image, HEIC from an iPhone (asks for JPG), damaged
+file, AI not configured (names `GEMINI_API_KEY`), AI too slow (offers *Try again*). Every failure is in the trace.
+
+**On WhatsApp** the same checks run on voice notes and photos sent to the shop number. The customer gets the
+priced order with *Confirm / Change* buttons, or the same plain-language error.
+
+**Local speech-to-text (optional).** `pip install -r requirements-voice.txt` adds faster-whisper (`tiny`, CPU,
+int8, loaded only on first use). With `STT_ENGINE=auto` it's used only when Gemini is down; `STT_ENGINE=whisper`
+always transcribes locally first. It isn't installed on Vercel: the model is too big for a serverless function,
+and Gemini already hears audio there.
 
 ## WhatsApp integration (Meta WhatsApp Cloud API)
 
@@ -152,6 +191,10 @@ React + Vite + Tailwind + TanStack Query  ──REST──>  FastAPI (modular mo
                                                        ├─ services/outputs.py PDF invoice (EN/UR), WhatsApp text, XLSX exports
                                                        └─ services/whatsapp.py Meta webhook, receipts, templates, outbox delivery
                                                        ├─ services/phone.py   phone validation and normalisation
+                                                       ├─ services/media.py   photo/audio checks: real content, rotation, resize, limits
+                                                       ├─ services/inputs.py  voice/photo read → review → confirm (no order before confirm)
+                                                       ├─ services/speech.py  optional local Whisper (lazy-loaded)
+                                                       ├─ services/roman_urdu.py Urdu script → Roman Urdu, language detection
                                                        SQLAlchemy → SQLite (set DATABASE_URL for PostgreSQL)
 ```
 
@@ -163,8 +206,9 @@ Each step is written to the trace with its timing. Specifically:
   question, current order, last order), never the raw chat history, so an old message cannot corrupt a new order.
 * **Short answers are resolved in code.** Replies to a pending question ("haan", "2", a tapped button) need no model call.
 * **Structured output.** `response_schema=Extraction` (Pydantic), then validated again; malformed JSON is retried.
-* **Speed and resilience.** Each message waits at most `AI_BUDGET_S` (15 s) for the model, and thinking is set
-  to "minimal". A bad key or unknown model is not retried. Timeouts and 429/5xx errors get one quick retry,
+* **Speed and resilience.** Each message waits at most `AI_BUDGET_S` (16 s) for the model, and thinking is set
+  to "low". If a model rejects that thinking level, the next level is tried at once and remembered.
+  Part of the time budget is always kept for the fallback model. A bad key or unknown model is not retried. Timeouts and 429/5xx errors get one quick retry,
   then the fallback model. After a failure the model is skipped for `AI_COOLDOWN_S` (30 s), so customers get
   an instant rule-based reply instead of waiting.
 * **Honest token counts.** They come from the API's `usage_metadata` and are never invented.
@@ -217,10 +261,12 @@ merged into a single question. When nothing is left, the bot shows the priced or
 | `GEMINI_API_KEY` | | Google AI Studio key |
 | `GEMINI_MODEL` | `gemini-4-hydrogen` | Primary model |
 | `GEMINI_FALLBACK_MODEL` | `gemini-2.5-flash` | Used if the primary model fails |
-| `AI_BUDGET_S` | `15` | Max seconds a text message waits for the model (×1.8 for voice and images) |
+| `AI_BUDGET_S` | `16` | Max seconds a text message waits for the model (×1.8 for voice and images) |
 | `GEMINI_TIMEOUT_S` | `12` | Per-call timeout (capped at 15) |
-| `GEMINI_FAST_THINKING` | `minimal` | Thinking level; `low` for harder inputs, empty to disable |
+| `GEMINI_FAST_THINKING` | `low` | Thinking level. If a model rejects it, the app moves to the next level automatically |
 | `AI_COOLDOWN_S` | `30` | Skip the model this long after a failure |
+| `STT_ENGINE` | `auto` | `auto`: Gemini hears voice notes, local Whisper only if Gemini is down. `whisper`: local first. `gemini`: never local |
+| `WHISPER_MODEL` | `tiny` | faster-whisper model size (only with `requirements-voice.txt`) |
 | `PUBLIC_BASE_URL` | | Public https address (tunnel) for the WhatsApp webhook and invoice PDFs |
 | `WHATSAPP_*` (in `.env.whatsapp`) | | Phone number ID, access token, verify token, app secret, API version |
 | `DATABASE_URL` | SQLite in `backend/storage` | e.g. `postgresql+psycopg://user:pass@host/sauda` |
@@ -240,6 +286,9 @@ At judging, load the new catalog, stock and customer files in **Import Data**.
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/chat/send` | Message from the simulator (phone, text, file) |
+| POST | `/api/inputs/analyze` | Read a voice note or photo (form: `phone`, `file`; the type is detected from the bytes). Returns transcript, items and an `analysis_id`. Orders nothing |
+| POST | `/api/inputs/confirm` | Confirm a reviewed read (`analysis_id`, edited `items` or corrected `text`) into the normal order flow |
+| GET | `/api/media/{name}` | Stored voice note or photo |
 | POST | `/api/whatsapp/webhook` | Meta webhook (GET verifies it) |
 | POST | `/api/whatsapp/owner-reply` | Owner messages a customer |
 | POST | `/api/whatsapp/contacts`, `/api/whatsapp/template` | Start a chat (validated number) and send the welcome template |

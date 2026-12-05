@@ -44,8 +44,15 @@ class ClarificationAnswer(BaseModel):
     quantity: Optional[float] = None
 
 
+IMAGE_KINDS = {"grocery_list", "food_items", "receipt", "catalogue", "unrelated", "blank", "unreadable"}
+
+
 class Extraction(BaseModel):
-    transcript: str = Field(description="Verbatim transcript of the voice note / text read from the image / the text message")
+    transcript: str = Field(description="Verbatim transcript of the voice note / text read from the image / the text message, in the script used (Urdu script stays Urdu script)")
+    transcript_roman: Optional[str] = Field(None, description="The same transcript in readable Roman Urdu if it contains Urdu script (keep English words in English, do not translate); otherwise null")
+    input_relevant: bool = Field(True, description="For images: true only if the image shows a shopping/grocery list, food or grocery products, a grocery receipt or a catalogue/price list. False for selfies, people, animals, landscapes, vehicles, unrelated documents or screenshots, blank images")
+    image_kind: Optional[str] = Field(None, description="For images only: grocery_list | food_items | receipt | catalogue | unrelated | blank | unreadable")
+    unclear_items: list[str] = Field(default_factory=list, description="Lines or words you could not read with confidence (do not guess them into items)")
     language: str = Field(description="urdu | english | roman_urdu | mixed")
     intent: str = Field(description="See intents list in the instructions")
     items: list[ExtractedItem] = Field(default_factory=list)
@@ -61,6 +68,14 @@ class Extraction(BaseModel):
     def _intent(cls, v: str) -> str:
         v = (v or "other").strip().lower()
         return v if v in INTENTS else "other"
+
+    @field_validator("image_kind")
+    @classmethod
+    def _kind(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip().lower()
+        return v if v in IMAGE_KINDS else "unreadable"
 
     @field_validator("language")
     @classmethod
