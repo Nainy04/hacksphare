@@ -33,7 +33,7 @@ export function AISettingsModal({ onClose }: { onClose: () => void }) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-xs" onClick={onClose}>
       <div role="dialog" aria-label="AI Engine Settings" onClick={e => e.stopPropagation()}
-        className="w-full max-w-md rounded-2xl border border-rule bg-sheet p-5 shadow-2xl">
+        className="w-full max-w-md rounded-2xl bg-sheet shadow-card p-5 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <span className="grid size-9 place-items-center rounded-xl bg-pen-soft text-pen"><Sparkles className="size-5" /></span>

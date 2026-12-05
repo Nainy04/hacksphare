@@ -24,12 +24,12 @@ export function TracesView({ selected, onSelect }: { selected: number | null; on
               </div></button></li>))}
         </ul>
         {t && <div className="min-w-0 space-y-4">
-          <section className="grid grid-cols-2 gap-3 rounded-2xl border border-rule bg-sheet p-4 text-[13px] shadow-2xs md:grid-cols-4">
+          <section className="grid grid-cols-2 gap-3 rounded-2xl bg-sheet shadow-card p-4 text-[13px]  md:grid-cols-4">
             <Kv k="AI path" v={<Mode m={t.ai_mode} />} /><Kv k="Model" v={t.model ?? 'none'} />
             <Kv k="Tokens (in / out / thinking)" v={t.total_tokens != null ? `${t.prompt_tokens} / ${t.output_tokens} / ${t.thought_tokens ?? 0}` : 'no model call'} />
             <Kv k="Latency (model / total)" v={`${t.model_latency_ms ?? '—'} / ${t.total_latency_ms} ms`} />
           </section>
-          {t.message && <section className="rounded-2xl border border-rule bg-sheet p-4 text-[13px] shadow-2xs">
+          {t.message && <section className="rounded-2xl bg-sheet shadow-card p-4 text-[13px] ">
             <h3 className="mb-1.5 font-bold">Input</h3>
             {t.message.media_url && t.message.kind === 'audio' && <audio controls src={t.message.media_url} className="mb-2 max-w-full" />}
             {t.message.media_url && t.message.kind === 'image' && <img src={t.message.media_url} className="mb-2 max-h-56 rounded-xl" alt="input" />}
@@ -39,7 +39,7 @@ export function TracesView({ selected, onSelect }: { selected: number | null; on
           {t.risk_flags.length > 0 && <section className="rounded-2xl border border-margin/40 bg-chili-soft/60 p-4 text-[13px]">
             <h3 className="mb-1 font-bold text-chili">Risk flags</h3>
             <ul>{t.risk_flags.map((f, i) => <li key={i}><b>{f.code.replace(/_/g, ' ')}</b> ({f.severity}): {f.reason}</li>)}</ul></section>}
-          <section className="rounded-2xl border border-rule bg-sheet p-4 shadow-2xs">
+          <section className="rounded-2xl bg-sheet shadow-card p-4 ">
             <h3 className="mb-3 font-bold">Pipeline steps</h3>
             <ol className="relative space-y-2.5 border-l-2 border-rule pl-4">
               {t.steps?.map((s, i) => (
@@ -51,7 +51,7 @@ export function TracesView({ selected, onSelect }: { selected: number | null; on
                 </li>))}
             </ol>
           </section>
-          {t.extraction && <section className="rounded-2xl border border-rule bg-sheet p-4 shadow-2xs">
+          {t.extraction && <section className="rounded-2xl bg-sheet shadow-card p-4 ">
             <h3 className="mb-2 font-bold">Extracted JSON (validated against Pydantic schema)</h3>
             <pre className="max-h-96 overflow-auto rounded-xl bg-ink p-3.5 font-mono text-[11.5px] text-[#d9e4f5] scroll-thin">{JSON.stringify(t.extraction, null, 2)}</pre>
           </section>}

@@ -222,3 +222,13 @@ class Setting(Base):
     key: Mapped[str] = mapped_column(String(80), primary_key=True)
     value: Mapped[str] = mapped_column(Text, default="")
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)
+
+
+class WaDelivery(Base):
+    """Delivery state of an outbound message on WhatsApp (queued -> sent -> delivered -> read, or failed)."""
+    __tablename__ = "wa_deliveries"
+    message_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    wa_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    error: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now, onupdate=now)

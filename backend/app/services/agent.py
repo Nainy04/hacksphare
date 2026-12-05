@@ -69,12 +69,14 @@ class TraceRec:
 
 # --------------------------------------------------------------------------- helpers
 def norm_phone(p: str) -> str:
-    digits = re.sub(r"\D", "", p or "")
-    if digits.startswith("0") and len(digits) == 11:
-        digits = "92" + digits[1:]
-    if len(digits) == 12 and digits.startswith("92"):
-        return f"+92-{digits[2:5]}-{digits[5:]}"
-    return p.strip()
+    from .phone import norm_phone as _n
+    return _n(p)
+
+
+def ai_paused(db: Session, phone: str) -> bool:
+    from ..models import Setting
+    row = db.get(Setting, f"ai_paused:{phone}")
+    return bool(row and row.value == "1")
 
 
 def catalog_lines(db: Session) -> str:
@@ -88,7 +90,7 @@ def catalog_lines(db: Session) -> str:
 
 def catalog_dicts(db: Session) -> list[dict]:
     return [{"sku": p.sku, "name": p.name, "aliases": [a.lower() for a in p.aliases or []]}
-            for p in db.scalars(select(Product).where(Product.active.is_(True)))]
+            for p in db.scalars(select(Product).where(Product.active.is_(True)).order_by(Product.sku))]
 
 
 def pname(db: Session, sku: str) -> str:
@@ -169,6 +171,14 @@ def handle_inbound(db: Session, phone: str, kind: str, text: str | None, media: 
             {"customer": cust.name or "new number", "type": cust.ctype, "bytes": len(media) if media else None,
              "text": text})
     ctx = Ctx(db, conv, cust, tr, msg_in)
+    if ai_paused(db, phone):
+        # owner has taken over this chat: keep the message, don't let the AI answer
+        tr.step("decide", "AI replies paused for this chat - owner is handling it", {"phone": phone}, "warn")
+        trace = tr.save(db, msg_in.id, "AI paused (owner handling chat)")
+        msg_in.trace_id = trace.id
+        conv.updated_at = datetime.now()
+        db.commit()
+        return {"trace_id": trace.id, "message_id": msg_in.id, "outcome": "AI paused (owner handling chat)", "replies": []}
 
     outcome = run(ctx, kind, text, media, mime, dup)
     trace = tr.save(db, msg_in.id, outcome)

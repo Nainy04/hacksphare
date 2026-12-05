@@ -11,3 +11,6 @@ venv/
 *.db-shm
 *.db-wal
 .vscode/
+.env.*
+!.env.example
+sauda_*_test.db*

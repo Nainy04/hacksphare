@@ -1,104 +1,263 @@
-# Sauda — agentic WhatsApp ordering & shop control for a kiryana store
+# Sauda (سودا): agentic WhatsApp ordering and shop control for a kiryana store
 
-HackSphere Round 2 (GDG on Campus COMSATS Attock). Customers send messy orders as **text, voice notes or
-handwritten-list photos** in Urdu / English / Roman Urdu. Sauda turns them into priced, stock-checked orders,
-asks **one clear question at a time**, never guesses on money, and gives the owner one-tap control.
+**HackSphere Round 2, GDG on Campus COMSATS University Attock.**
 
-**Gemini understands language. Code does the math.** Gemini (`gemini-4-hydrogen` by default) does transcription,
-OCR, language detection, intent and structured extraction. Stock, prices, bulk discounts, credit limits, risk rules
-and the order state machine are deterministic Python. An order only becomes final in `orders.confirm()`, after an
-explicit customer "yes" or an owner approval.
+Customers send messy orders on WhatsApp as text, voice notes or photos of handwritten lists, in Urdu, English
+or Roman Urdu. Sauda turns each one into a priced, stock-checked order. It asks **one clear question at a
+time** and never guesses on anything that affects money. The owner runs the shop from one dashboard: a live
+order board, decisions approved with one tap, stock, the credit ledger (khata) and invoices.
 
-## Run it (2 minutes)
+> **Gemini understands the language. Code does the math.**
+> Gemini (`gemini-4-hydrogen` by default) transcribes, reads images, detects the language and extracts structured JSON.
+> Stock, prices, bulk discounts, credit limits, risk rules and the order state machine are plain Python.
+> An order becomes final only in `orders.confirm()`, after an explicit customer "yes" or an owner approval.
+
+---
+
+## Quick start
 
 ```bash
 pip install -r requirements.txt
-cp .env.example .env          # then put your key in GEMINI_API_KEY=...
-python run.py                 # open http://localhost:8000
+cp .env.example .env            # Windows: copy .env.example .env
+# put your key in .env:  GEMINI_API_KEY=...
+python run.py                   # open http://localhost:8000
 ```
 
-The built dashboard ships in `frontend/dist`, so Node is not needed to run. To change the UI:
-`cd frontend && npm install && npm run dev` (port 5173, proxies `/api` to 8000), then `npm run build`.
+* The built dashboard is included in `frontend/dist`, so Node.js is **not** needed to run the app.
+* You can also set or change the Gemini key and model from the **AI settings** window in the dashboard.
+* With no key the app still works for text messages. It uses a clearly labelled **rule fallback**: the trace
+  shows `fallback_rules` and zero tokens. Voice notes and photos need Gemini, and the app says so to the customer.
 
-No key? The app still runs: text messages go through a clearly labelled **rule fallback** (trace says
-`fallback_rules`, zero tokens). Voice notes and photos need Gemini and say so honestly.
+To change the UI: `cd frontend && npm install && npm run dev` (port 5173, sends `/api` to port 8000), then `npm run build`.
 
-Run the judging sequence end to end: `python tests/test_scenarios.py`
+### Tests
 
-## Judging day checklist
-1. **Data** tab: upload the judges' catalog CSV, stock CSV and customer records (or edit files in `data/` and press *Reset to data files*).
-2. Counter: pick the customer number in the phone header (or type a new number), send text / record a voice note / attach a list photo.
-3. Answer the bot's quick-reply buttons as the customer. Watch the board, the decisions queue and the *What the agent just did* strip.
-4. Exports: order drawer → PDF invoice (each version) + WhatsApp text; Stock → stock sheet; Khata → sales & credit ledger.
-5. Before 1:00 PM: `git add -A && git commit -m "final" && git push`, then submit `git log -1` hash. Keep `git status` clean.
+```bash
+python tests/test_scenarios.py     # the brief's judging sequence, end to end
+python tests/test_edge_cases.py    # 41 edge-case checks (units, memory, pricing, credit, risk, edits, webhook)
+python tests/test_whatsapp.py      # 27 WhatsApp checks with Meta mocked (validation, templates, delivery, receipts, AI switch, signatures)
+```
+
+---
+
+## Dashboard
+
+| Page | What it does |
+|---|---|
+| **Today** | Live order board (Clarifying, Approval, Confirmed, Packed, Delivered), *Needs your decision*, sales today, low stock, and the live agent pipeline for the last message |
+| **Messages** | Every customer chat, like Apple Messages: read conversations, reply as the shop (delivered to their WhatsApp), switch AI replies off per chat, start a new chat with a validated number, or *Test as customer* to try the AI |
+| **Orders** | Search and filter orders. The order drawer: lines, *correct item* (the bot learns), invoice versions with highlighted changes, PDF (English/Urdu), WhatsApp text, pack/deliver/cancel |
+| **Stock & Rates** | Stock levels, today's price override, stock-sheet export (.xlsx) |
+| **Customers** | Profile, usual items, learned corrections, orders, khata entries, record a payment |
+| **Khata** | Daily sales, sales by hour, credit ledger, sales & credit ledger export (.xlsx) |
+| **AI Activity** | Per message: input, transcript, extracted JSON, every pipeline step with timing, risk flags, model and real token counts |
+| **Import Data** | Catalog CSV, stock CSV, customer records (JSON/CSV), message batches (JSONL); reset to the files in `data/` |
+
+## WhatsApp integration (Meta WhatsApp Cloud API)
+
+**How it works**
+
+```
+Customer's phone ──WhatsApp──> Meta ──webhook──> /api/whatsapp/webhook ──> agent (Gemini + rules) ──> DB
+        ^                                                                                        │
+        └──────────── Meta Cloud API <── outbox worker (AI replies, owner replies, invoices) <────┘
+```
+
+* Customers message the shop's WhatsApp number from their own phones. Text, voice notes, list photos and
+  button taps all reach the agent.
+* The webhook answers Meta immediately and processes the message in a worker thread, so a slow model call
+  never freezes the dashboard. Meta's repeat deliveries are ignored, because processing is keyed on the WhatsApp message ID.
+* One **outbox worker** delivers every outgoing message to the customer's WhatsApp: AI replies (as tap buttons
+  when the labels fit), the owner's **Reply as Shop** messages, approval and rejection messages, packed/delivered
+  notices, and **invoice PDFs**.
+* Each customer appears in the dashboard chat, so the owner can read the conversation and talk to them directly.
+
+**Setup**
+
+1. **Credentials.** Put them in `.env.whatsapp` in the project folder (git-ignored, never committed):
+   ```
+   WHATSAPP_PHONE_NUMBER_ID=...      # Meta → WhatsApp → API Setup (a long number, not your phone number)
+   WHATSAPP_ACCESS_TOKEN=EAA...      # temporary tokens expire after 24 h; use a System User token for real use
+   WHATSAPP_VERIFY_TOKEN=...         # any string; must match what you type in Meta's webhook form
+   WHATSAPP_APP_SECRET=...           # optional; Sauda then rejects webhook calls without a valid signature
+   WHATSAPP_API_VERSION=v25.0
+   ```
+   You can also enter them in **Messages → settings (gear)**. Values entered there override the file.
+2. **Make the app public.** Run `cloudflared tunnel --url http://localhost:8000` (or `ngrok http 8000`). Paste the `https://…` address into **Messages → settings → Public address** (or `PUBLIC_BASE_URL` in `.env`).
+3. **Webhook in Meta.** Go to WhatsApp → Configuration → Webhook. Paste the **Callback URL** and **Verify token** shown in Sauda's settings, click *Verify and save*, then subscribe to **messages**.
+4. **Test recipients (free test number only).** In API Setup → *To*, add and verify every phone you will use (up to 5).
+5. **Start chatting.**
+   * A customer messages the business number → the AI replies on their phone.
+   * You start a chat from **Messages → pencil** → Sauda sends the approved welcome template (default `hello_world`) → once the customer replies, you and the AI can chat freely for 24 hours.
+
+The settings sheet shows a live checklist: business number and token, public address reachable, webhook verified by Meta, last message received, Gemini.
+
+**Why a message didn't arrive.** Each bubble shows *Sent / Delivered / Read*, or *Not delivered* with the reason in plain words. The common ones:
+
+| Reason shown | Fix |
+|---|---|
+| Number isn't on your Meta test recipients list | Add it under API Setup → *To* and verify it |
+| Only allowed within 24 hours of the customer's last message | Send the welcome message first, wait for their reply |
+| Access token invalid or expired | Generate a new token and save it |
+| Template doesn't exist / not approved in this language | Check name and language in WhatsApp Manager → Templates |
+
+**Phone numbers** are validated everywhere (chat, new contacts, customers). Accepted: Pakistani mobiles in any common form (`0300 1234567`, `+92 300 1234567`, `92300…`, `0092…`) and international numbers with `+` and the country code. Landlines, short numbers, letters and numbers without a country code are rejected with a clear message.
+
+**AI replies switch.** Turn it off in a chat when you want to handle that customer yourself. Their messages still arrive and are logged, but the AI won't answer until you turn it back on.
+
+## Deploy on Vercel (Services)
+
+`vercel.json` deploys the repo as **one Vercel project with two services** on one domain:
+
+| Service | Root | What it is | Public path |
+|---|---|---|---|
+| `app` | `.` | FastAPI backend, entrypoint `asgi.py` (`asgi:app`) | `/api/*` |
+| `frontend` | `frontend/` | Vite + React dashboard (static build) | everything else (`/`) |
+
+The dashboard calls the API with relative `/api/...` URLs from the browser. Both services share one domain, so there's no CORS and no service-to-service call. That's why there are **no bindings**: the frontend has no server code to use one, and the backend never calls the frontend. The backend receives the full path (`/api/orders`), which matches its routes.
+
+**Steps**
+1. Import the GitHub repo in Vercel. It reads `vercel.json` and builds both services.
+2. **Database:** add a Postgres database from the Vercel Marketplace (e.g. Neon). It sets `DATABASE_URL` / `POSTGRES_URL`, which Sauda picks up automatically. Tables and the seed catalog are created on first start. Without Postgres the app falls back to SQLite in `/tmp`, which is wiped whenever an instance recycles.
+3. **Environment variables** (Project → Settings → Environment Variables):
+   * `GEMINI_API_KEY`, optional `GEMINI_MODEL`
+   * `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_API_VERSION`
+   * optional `PUBLIC_BASE_URL`; by default it uses your production domain (`VERCEL_PROJECT_PRODUCTION_URL`)
+4. **Meta webhook:** set the callback URL to `https://<your-domain>/api/whatsapp/webhook`. No tunnel is needed on Vercel.
+
+**How the app adapts on Vercel** (it detects the `VERCEL` environment variable):
+* Files go to `/tmp` (the bundle is read-only). Uploaded voice notes and photos are processed immediately but aren't kept long-term; use Vercel Blob if you need them permanently.
+* There are no background threads. WhatsApp messages are sent inside the request that created them, and each message is claimed in the database first, so it is never sent twice. Meta webhooks are processed before the 200 response; Meta's retries are de-duplicated by message ID.
+* The FastAPI app doesn't serve the dashboard there; the `frontend` service does.
+* AI settings changed in the dashboard apply to the current instance only. Use environment variables for permanent values.
+* Preview deployments are behind Vercel Authentication by default, so point Meta's webhook at production.
+
+**Locally**, `python run.py` works as before (one process serving the API and the built dashboard). `vercel dev` runs both services the way Vercel does.
 
 ## Architecture
 
 ```
-React (Vite, Tailwind, TanStack Query)  ──REST──>  FastAPI (modular monolith)
-                                                     │
- phone simulator / board / decisions / traces        ├─ ai/gemini.py     ← ONLY module that calls Gemini
-                                                     │   ai/prompts.py, ai/schemas.py (Pydantic contracts)
-                                                     │   ai/fallback.py  (labelled rule parser if Gemini is down)
-                                                     ├─ services/agent.py   workflow orchestrator + state machine
-                                                     ├─ services/units.py   dedh/paao/darjan… (deterministic)
-                                                     ├─ services/matcher.py fuzzy + history + learned corrections
-                                                     ├─ services/pricing.py daily price, bulk, piece price, substitutes
-                                                     ├─ services/risk.py    sanity, duplicates, credit rules
-                                                     ├─ services/orders.py  transitions, stock, revisions, ledger
-                                                     └─ services/outputs.py PDF (EN/UR), WhatsApp, XLSX exports
-                                                     SQLAlchemy → SQLite (set DATABASE_URL for PostgreSQL)
+React + Vite + Tailwind + TanStack Query  ──REST──>  FastAPI (modular monolith)
+                                                       │
+                                                       ├─ ai/gemini.py        ONLY module that calls Gemini (budget, retries, circuit breaker)
+                                                       ├─ ai/prompts.py       prompts, kept out of business logic
+                                                       ├─ ai/schemas.py       Pydantic contracts for every model response
+                                                       ├─ ai/fallback.py      labelled rule parser used only when Gemini is unavailable
+                                                       ├─ services/agent.py   workflow orchestrator + conversation state machine
+                                                       ├─ services/units.py   dedh / paao / darjan … (deterministic)
+                                                       ├─ services/matcher.py fuzzy + purchase history + learned owner corrections
+                                                       ├─ services/pricing.py daily price, bulk rules, per-piece price, substitutes
+                                                       ├─ services/risk.py    quantity sanity, duplicates, credit rules
+                                                       ├─ services/orders.py  state transitions, stock movements, revisions, ledger
+                                                       ├─ services/outputs.py PDF invoice (EN/UR), WhatsApp text, XLSX exports
+                                                       └─ services/whatsapp.py Meta webhook, receipts, templates, outbox delivery
+                                                       ├─ services/phone.py   phone validation and normalisation
+                                                       SQLAlchemy → SQLite (set DATABASE_URL for PostgreSQL)
 ```
 
-**Pipeline for every message** (each step is written to the trace with timing):
+### Pipeline for every message
 `input → dedupe → understand (Gemini) → normalise units → customer memory → match → stock → price → risk → decide → reply`
 
-* **One Gemini call per message**, with the catalog and *structured* conversation state (pending question,
-  current order, last order) — never raw chat history, so an old message cannot corrupt a new order.
-* Short answers to a pending question ("haan", "2", a quick-reply button) are resolved **in code with no model call**.
-* Structured output: `response_schema=Extraction` (Pydantic) then re-validated; malformed JSON is retried; 429/5xx/timeouts
-  retry with backoff, then `GEMINI_FALLBACK_MODEL`, then the labelled rule fallback. Token counts come from
-  `usage_metadata` and are never invented.
+Each step is written to the trace with its timing. Specifically:
+* **One Gemini call per message.** The prompt gets the catalog and the *structured* conversation state (pending
+  question, current order, last order), never the raw chat history, so an old message cannot corrupt a new order.
+* **Short answers are resolved in code.** Replies to a pending question ("haan", "2", a tapped button) need no model call.
+* **Structured output.** `response_schema=Extraction` (Pydantic), then validated again; malformed JSON is retried.
+* **Speed and resilience.** Each message waits at most `AI_BUDGET_S` (15 s) for the model, and thinking is set
+  to "minimal". A bad key or unknown model is not retried. Timeouts and 429/5xx errors get one quick retry,
+  then the fallback model. After a failure the model is skipped for `AI_COOLDOWN_S` (30 s), so customers get
+  an instant rule-based reply instead of waiting.
+* **Honest token counts.** They come from the API's `usage_metadata` and are never invented.
 
 ### Order state machine
 `pending_clarification → pending_confirmation → confirmed → packed → delivered`, plus `pending_owner_approval`
-and `cancelled`. Transitions are whitelisted in `orders.TRANSITIONS`. Stock is deducted and credit posted **only**
-at `confirm()`. Board columns: Needs clarification (incl. awaiting yes) · Needs approval · New · Packed · Delivered.
+and `cancelled`. Allowed transitions are whitelisted in `orders.TRANSITIONS`. Stock is deducted and credit is
+posted **only** in `confirm()`.
 
 ### One question at a time
-Each order line carries a list of unresolved issues. `next_question()` asks the first one by priority:
+Each order line keeps a list of unresolved issues, and `next_question()` asks only the first one, by priority:
 choose product → quantity → unit conflict → quantity sanity → "same as last time?" → low confidence → stock
-(substitute / partial). When a remembered item is out of stock, the history confirmation and the substitute offer
-are merged into one question. When nothing is left, the bot shows the priced order and asks to confirm.
+(substitute or partial). When a remembered item is out of stock, the history check and the substitute offer are
+merged into a single question. When nothing is left, the bot shows the priced order and asks for confirmation.
 
-## Edge-case rules (what judges will test)
-| Case | Rule (all in code) |
+---
+
+## Edge-case rules (all in code)
+
+| Case | Rule |
 |---|---|
-| Local units | `dedh`=1.5, `dhai`=2.5, `sawa X`=X+¼, `paune X`=X−¼, `sadhe X`=X+½, `aadha`=½, `paao`=250 g, `darjan`=12. Gemini keeps the raw words in `quantity_text`; `units.py` parses them. |
-| "Same as last time" / "the usual" | Whole order: copy last order, ask "Last time: … Same?". Single item ("wohi doodh"): take SKU and qty from last order, confirm. |
-| Ambiguous item ("chawal") | Candidates by fuzzy + aliases. Customer bought one before → pick it. Owner correction exists → pick it. Prices differ → ask. Same price → pick (no money impact). |
-| Out of stock | Find a product in the same alias group with stock, offer it with the exact per-unit difference ("Tarang is Rs 20 cheaper"). Partial stock → offer what's available. |
-| Bulk / daily price / eggs | Bulk price when qty ≥ threshold; today's price override (Stock tab) beats list price; eggs: whole dozens at dozen rate, loose eggs at Rs/egg. |
-| Credit | New number asking credit, or balance + order > limit → owner approval queue. Approve confirms the order and posts to the khata. |
-| Quantity sanity | Household limits per unit (kg 40, pack 30, dozen 10…), wholesale ×15, or 3× the customer's history. Suggests ÷100 / ÷10: "That is 500 kg, did you mean 5 kg?" |
-| Unit conflict | "2 anday" for a per-dozen item → "2 pieces (Rs 60) or 2 dozen (Rs 720)?"; kg for a pack item → ask. |
-| Duplicate | Same text/media hash from the same number within 120 s, or same items+qty within 120 s → ignored, customer told, owner sees it (one tap to treat as a new order). |
-| Post-confirmation edit | Before packing: only affected lines change, stock adjusts by the delta, khata adjusts, new revision v2 with highlighted diff (WhatsApp + PDF). After packing: **no silent edit** — owner gets a "packed order change" decision; approve applies it as a new version. |
-| Complaint / out of scope / price dispute | Routed to the owner queue; customer gets an acknowledgement. Owner can reply from the card. |
-| Owner correction | Fix any line's item in the order drawer → stock/khata/revision updated and the phrase is learned (customer-specific + global). Next time the matcher boosts it ("owner correction" in the trace). |
+| Local units | `dedh`=1.5, `dhai`=2.5, `sawa X`=X+¼, `paune X`=X−¼, `sadhe X`=X+½, `aadha`=½, `paao`=250 g, `darjan`=12, Urdu digits. Gemini keeps the raw words in `quantity_text`; `units.py` parses them |
+| "Same as last time" / "the usual" | Whole order: copy the last order and ask "Last time: … Same?". One item ("wohi doodh jo pichli baar liya tha"): take the product and quantity from the last order and confirm |
+| Ambiguous item ("chawal") | The customer bought one before → pick it. The owner corrected it before → pick it. Prices differ → ask. Same price → pick it (no money impact) |
+| Out of stock | Offer an in-stock product from the same alias group with the exact difference ("Tarang is Rs 20 cheaper"). Partial stock → offer what is available |
+| Prices | Bulk price at or above the threshold; today's price override beats the list price; eggs: whole dozens at the dozen rate, loose eggs at Rs/egg |
+| Price inquiry | "chawal ka rate kya hai" → current rates from the catalog, nothing invented |
+| Credit | A new number asking for credit, or balance + order above the limit → owner approval. Approving confirms the order and posts it to the khata |
+| Quantity sanity | Household limits per unit (kg 40, pack 30, dozen 10 …), wholesale ×15. Suggests ÷100 or ÷10: "That is 500 kg, did you mean 5 kg?" Applies to edits too |
+| Unit conflict | "2 anday" for a per-dozen item → "2 pieces (Rs 60) or 2 dozen (Rs 720)?"; kg for a pack item → ask |
+| Duplicate | Same text or media from the same number within 120 s, or the same items and quantities within 120 s → ignored, the customer is told, the owner sees it (one tap to treat it as a new order) |
+| Edit before packing | Only the affected lines change; stock moves by the difference; the khata is adjusted; revision v2 with highlighted changes is sent (WhatsApp text + PDF) |
+| Edit after packing | **No silent edit.** The owner gets a "packed order change" decision; approving applies it as a new version |
+| Complaint / question / price dispute | Routed to the owner queue; the customer gets an acknowledgement; the owner can reply from the card |
+| Owner correction | Fix a line's item in the order drawer → stock, khata and revision are updated and the phrase is learned (for that customer and globally) |
 
 ## Failure modes
-* Gemini down / rate-limited → retries → fallback model → rule parser for text (labelled), honest message for audio/images.
-* Stock changes between question and confirm → `confirm()` re-checks inside the transaction and re-asks.
-* Double click / network retry → `client_msg_id` makes `/api/chat/send` idempotent.
-* Every money-affecting ambiguity becomes a question or an owner decision, never a guess.
+* **Gemini down or slow:** latency budget → one retry → fallback model → labelled rule parser for text; an honest message for voice and images.
+* **Stock changes between the question and the "yes":** `confirm()` checks again and asks again.
+* **Double click or network retry:** `client_msg_id` / the WhatsApp message ID make message processing idempotent.
+* **WhatsApp send fails** (outside the 24-hour window, expired token): the message stays in the dashboard chat;
+  the error is logged and shown by `GET /api/whatsapp/delivery`.
+
+---
 
 ## Configuration (`.env`)
-`GEMINI_API_KEY`, `GEMINI_MODEL` (default `gemini-4-hydrogen`), `GEMINI_FALLBACK_MODEL`, `GEMINI_THINKING_LEVEL`,
-`DATABASE_URL`, `DUPLICATE_WINDOW_S`, `NEW_CUSTOMER_CREDIT_THRESHOLD`, `SHOP_NAME`, `SHOP_NAME_UR`.
 
-## API (selected)
-`POST /api/chat/send` (phone, text, file) · `GET /api/orders/{id}` · `POST /api/orders/{id}/status` ·
-`POST /api/orders/{id}/lines/{line}/correct` · `GET /api/orders/{id}/invoice.pdf?version=` ·
-`GET /api/decisions` · `POST /api/decisions/{id}/resolve` · `GET /api/traces/{id}` ·
-`GET /api/export/stock.xlsx` · `GET /api/export/ledger.xlsx` · `POST /api/import/{catalog|stock|customers|messages}`
+| Variable | Default | Purpose |
+|---|---|---|
+| `GEMINI_API_KEY` | | Google AI Studio key |
+| `GEMINI_MODEL` | `gemini-4-hydrogen` | Primary model |
+| `GEMINI_FALLBACK_MODEL` | `gemini-2.5-flash` | Used if the primary model fails |
+| `AI_BUDGET_S` | `15` | Max seconds a text message waits for the model (×1.8 for voice and images) |
+| `GEMINI_TIMEOUT_S` | `12` | Per-call timeout (capped at 15) |
+| `GEMINI_FAST_THINKING` | `minimal` | Thinking level; `low` for harder inputs, empty to disable |
+| `AI_COOLDOWN_S` | `30` | Skip the model this long after a failure |
+| `PUBLIC_BASE_URL` | | Public https address (tunnel) for the WhatsApp webhook and invoice PDFs |
+| `WHATSAPP_*` (in `.env.whatsapp`) | | Phone number ID, access token, verify token, app secret, API version |
+| `DATABASE_URL` | SQLite in `backend/storage` | e.g. `postgresql+psycopg://user:pass@host/sauda` |
+| `DUPLICATE_WINDOW_S` | `120` | Duplicate-message window |
+| `NEW_CUSTOMER_CREDIT_THRESHOLD` | `5000` | Credit amount marked high-risk for new numbers |
+| `SHOP_NAME`, `SHOP_NAME_UR` | | Name on invoices and WhatsApp messages |
+
+## Data files (nothing is hard-coded)
+* `data/catalog.csv`: SKU, Item Name, Urdu Name, Aliases, Unit, Unit Price, Bulk Rule (`10+ kg: Rs 300/kg`), Stock (`45 kg`)
+* `data/customers.json`: phone, name, type, credit limit, balance, past orders
+* `data/sample_messages.jsonl`: practice inputs, available from the bulb button in the chat
+
+At judging, load the new catalog, stock and customer files in **Import Data**.
+
+## API (main endpoints)
+
+| Method | Path | Purpose |
+|---|---|---|
+| POST | `/api/chat/send` | Message from the simulator (phone, text, file) |
+| POST | `/api/whatsapp/webhook` | Meta webhook (GET verifies it) |
+| POST | `/api/whatsapp/owner-reply` | Owner messages a customer |
+| POST | `/api/whatsapp/contacts`, `/api/whatsapp/template` | Start a chat (validated number) and send the welcome template |
+| POST | `/api/whatsapp/ai` | Turn AI replies on/off for one chat |
+| GET | `/api/whatsapp/conversations` | Inbox with last message, 24-hour window and AI state |
+| POST | `/api/whatsapp/config`, `/api/whatsapp/check` | Save and test the WhatsApp setup |
+| GET | `/api/orders/{id}` | Order with lines, revisions and WhatsApp text |
+| POST | `/api/orders/{id}/status` | Pack, deliver, cancel |
+| POST | `/api/orders/{id}/lines/{line}/correct` | Owner correction (learned) |
+| GET | `/api/orders/{id}/invoice.pdf?version=` | Bilingual PDF invoice |
+| GET / POST | `/api/decisions`, `/api/decisions/{id}/resolve` | Owner decision queue |
+| GET | `/api/traces/{id}` | Full pipeline trace |
+| GET | `/api/export/stock.xlsx`, `/api/export/ledger.xlsx` | Exports |
+| POST | `/api/import/{catalog,stock,customers,messages}` | Data import |
+| GET | `/api/health` | Status, including AI cooldown and last error |
+
+## Judging-day checklist
+1. Load the judges' files in **Import Data**.
+2. Check the sidebar shows WhatsApp and AI as connected (green). Send a test message and confirm AI Activity says **Gemini**.
+3. Demo: a real phone (or *Test as customer*) → Today board → decision queue → order drawer (v2 PDF) → exports → AI Activity.
+4. `git status` must be clean and `git log -1` must match the submitted hash.

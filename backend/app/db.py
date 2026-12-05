@@ -4,14 +4,17 @@ from contextlib import contextmanager
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.pool import NullPool
 
-from .config import DATABASE_URL
+from .config import DATABASE_URL, ON_VERCEL
 
 _is_sqlite = DATABASE_URL.startswith("sqlite")
 engine = create_engine(
     DATABASE_URL,
     connect_args={"check_same_thread": False, "timeout": 30} if _is_sqlite else {},
     pool_pre_ping=True,
+    # serverless instances freeze between requests: don't keep idle Postgres connections around
+    **({"poolclass": NullPool} if ON_VERCEL and not _is_sqlite else {}),
 )
 
 if _is_sqlite:

@@ -112,7 +112,7 @@ export function OrderDrawer({ id, onClose }: { id: number; onClose: () => void }
                 </div>
               </div>
               {rev && (
-                <div className="ledger ledger-pad rounded-2xl border border-rule py-3 pr-3.5">
+                <div className="rounded-2xl border border-rule py-3 pr-3.5">
                   <div className="mb-1.5 text-[12px] text-muted">{rev.reason} · {new Date(rev.created_at).toLocaleString()}</div>
                   {rev.snapshot.lines.map((l: any) => (
                     <div key={l.line_id} className="flex justify-between py-0.5 text-[13px]">

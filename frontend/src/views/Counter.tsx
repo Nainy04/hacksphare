@@ -5,11 +5,11 @@ import clsx from 'clsx'
 import { api, qty, rs, timeAgo, type Decision, type Order } from '../api'
 
 const COLUMNS: { key: string; title: string; ur: string; statuses: string[]; accent: string }[] = [
-  { key: 'clarify', title: 'Clarifying', ur: 'وضاحت', statuses: ['pending_clarification', 'pending_confirmation'], accent: 'bg-amber-400' },
-  { key: 'approval', title: 'Approval', ur: 'منظوری', statuses: ['pending_owner_approval'], accent: 'bg-rose-500' },
-  { key: 'new', title: 'Confirmed', ur: 'نیا', statuses: ['confirmed'], accent: 'bg-blue-600' },
-  { key: 'packed', title: 'Packed', ur: 'پیک', statuses: ['packed'], accent: 'bg-spine' },
-  { key: 'delivered', title: 'Delivered', ur: 'پہنچ گیا', statuses: ['delivered'], accent: 'bg-leaf' },
+  { key: 'clarify', title: 'Clarifying', ur: 'وضاحت', statuses: ['pending_clarification', 'pending_confirmation'], accent: 'bg-[#ff9f0a]' },
+  { key: 'approval', title: 'Approval', ur: 'منظوری', statuses: ['pending_owner_approval'], accent: 'bg-[#ff3b30]' },
+  { key: 'new', title: 'Confirmed', ur: 'نیا', statuses: ['confirmed'], accent: 'bg-[#0a84ff]' },
+  { key: 'packed', title: 'Packed', ur: 'پیک', statuses: ['packed'], accent: 'bg-[#5e5ce6]' },
+  { key: 'delivered', title: 'Delivered', ur: 'پہنچ گیا', statuses: ['delivered'], accent: 'bg-[#34c759]' },
 ]
 
 export function Board({ onOpen }: { onOpen: (id: number) => void }) {
@@ -25,14 +25,13 @@ export function Board({ onOpen }: { onOpen: (id: number) => void }) {
         {COLUMNS.map(col => {
           const list = orders.filter(o => col.statuses.includes(o.status))
           return (
-            <section key={col.key} className="flex min-h-0 min-w-0 flex-col rounded-2xl border border-rule bg-page/70 p-2.5" aria-label={col.title}>
+            <section key={col.key} className="flex min-h-0 min-w-0 flex-col rounded-2xl bg-black/[0.035] p-2.5" aria-label={col.title}>
               <header className="mb-2.5 flex items-center justify-between gap-1 px-1">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className={clsx('size-2 shrink-0 rounded-full', col.accent)} />
                   <h3 className="truncate text-[13px] font-bold">{col.title}</h3>
-                  <span className="rounded-full bg-white px-1.5 py-0.5 text-[11px] font-semibold text-muted shadow-2xs">{list.length}</span>
+                  <span className="text-[12px] font-medium text-muted">{list.length}</span>
                 </div>
-                <span className="urdu shrink-0 text-[12px] text-muted">{col.ur}</span>
               </header>
               <div className="scroll-thin min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
                 {list.length === 0 && (
@@ -51,10 +50,10 @@ export function Board({ onOpen }: { onOpen: (id: number) => void }) {
 function OrderCard({ o, onOpen, onMove, busy }: { o: Order; onOpen: (id: number) => void; onMove: (s: string) => void; busy: boolean }) {
   const canQuickConfirm = o.status === 'pending_confirmation' && o.items.length > 0 && !o.items.some(i => i.pending)
   return (
-    <article className="group rounded-xl border border-rule bg-sheet p-3 shadow-2xs transition-shadow hover:shadow-md">
+    <article className="group rounded-xl bg-sheet p-3 shadow-card transition-shadow hover:shadow-[0_4px_16px_rgba(0,0,0,.08)]">
       <button onClick={() => onOpen(o.id)} className="block w-full text-left">
         <div className="flex items-center justify-between gap-1">
-          <span className="font-mono text-[12px] font-bold text-ink">#{o.id}</span>
+          <span className="text-[12px] font-semibold text-muted">#{o.id}</span>
           <span className="flex items-center gap-1">
             {o.version > 1 && <span className="marker text-[10.5px] font-semibold">v{o.version}</span>}
             {o.payment_mode === 'credit' && <CreditCard className="size-3.5 text-chili" aria-label="credit" />}
@@ -79,9 +78,9 @@ function OrderCard({ o, onOpen, onMove, busy }: { o: Order; onOpen: (id: number)
         <MoveBtn disabled={busy} onClick={() => onMove('confirmed')} icon={<CheckCircle2 className="size-3.5" />}>Confirm</MoveBtn>
       )}
       {o.status === 'confirmed' && (
-        <div className="mt-2 flex gap-1.5">
+        <div className="flex gap-1.5 [&>button]:flex-1">
           <MoveBtn disabled={busy} onClick={() => onMove('packed')}>Pack</MoveBtn>
-          <MoveBtn disabled={busy} onClick={() => onMove('delivered')} icon={<Truck className="size-3.5" />} accent>Deliver</MoveBtn>
+          <MoveBtn disabled={busy} onClick={() => onMove('delivered')} accent>Deliver</MoveBtn>
         </div>
       )}
       {o.status === 'packed' && <MoveBtn disabled={busy} onClick={() => onMove('delivered')} icon={<Truck className="size-3.5" />} accent>Mark delivered</MoveBtn>}
@@ -92,8 +91,8 @@ function OrderCard({ o, onOpen, onMove, busy }: { o: Order; onOpen: (id: number)
 function MoveBtn({ children, onClick, icon, accent, disabled }: { children: React.ReactNode; onClick: () => void; icon?: React.ReactNode; accent?: boolean; disabled?: boolean }) {
   return (
     <button disabled={disabled} onClick={onClick}
-      className={clsx('mt-2 flex w-full items-center justify-center gap-1 rounded-lg border px-2 py-1.5 text-[11.5px] font-semibold transition-colors disabled:opacity-50',
-        accent ? 'border-leaf/30 bg-leaf-soft text-leaf hover:bg-emerald-100' : 'border-rule bg-page/60 text-ink hover:bg-page')}>
+      className={clsx('mt-2 flex w-full min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-lg px-2 py-1.5 text-[12px] font-semibold transition-colors disabled:opacity-50',
+        accent ? 'bg-pen text-white hover:bg-spine-deep' : 'bg-black/[0.05] text-ink hover:bg-black/[0.08]')}>
       {icon}{children}
     </button>
   )
@@ -132,9 +131,9 @@ function DecisionCard({ d, onOpen, compact }: { d: Decision; onOpen: (id: number
   const Icon = meta.icon
   const isInfo = ['complaint', 'out_of_scope', 'price_dispute'].includes(d.type)
   return (
-    <article className={clsx('rounded-2xl border bg-sheet p-3 shadow-2xs', d.severity === 'high' ? 'border-margin/40' : 'border-rule')}>
+    <article className={clsx('rounded-2xl bg-sheet p-3.5 shadow-card', d.severity === 'high' && 'ring-1 ring-[#ff3b30]/25')}>
       <div className="flex items-start gap-2.5">
-        <span className={clsx('mt-0.5 grid size-7 shrink-0 place-items-center rounded-xl', d.severity === 'high' ? 'bg-rose-50 text-margin' : 'bg-page text-muted')}><Icon className="size-4" /></span>
+        <span className={clsx('mt-0.5 grid size-7 shrink-0 place-items-center rounded-xl', d.severity === 'high' ? 'bg-[#ff3b30]/10 text-margin' : 'bg-black/[0.05] text-muted')}><Icon className="size-4" /></span>
         <div className="min-w-0 flex-1">
           <div className="text-[11px] font-medium text-muted">{meta.label} · {timeAgo(d.created_at)}</div>
           <h4 className="text-[13px] font-bold leading-snug">{d.title}</h4>
@@ -168,44 +167,45 @@ function Btn({ children, onClick, primary }: { children: React.ReactNode; onClic
 
 export function TodayPanel() {
   const { data: d } = useQuery({ queryKey: ['dashboard'], queryFn: api.dashboard, refetchInterval: 4000 })
-  if (!d) return <div className="h-44 animate-pulse rounded-2xl bg-rule-soft" />
+  if (!d) return <div className="h-44 animate-pulse rounded-2xl bg-black/[0.04]" />
   return (
-    <div className="space-y-3">
-      <div className="ledger ledger-pad rounded-2xl border border-rule py-3.5 pr-4 shadow-2xs">
-        <div className="flex items-center justify-between text-[12px] text-muted">
-          <span>Sales today</span>
-          <span className="urdu text-[13px]">آج کی بکری</span>
-        </div>
-        <div className="mt-0.5 text-[28px] font-extrabold leading-tight tracking-tight text-pen">{rs(d.revenue)}</div>
-        <div className="mt-2 grid grid-cols-3 gap-2 border-t border-rule-soft pt-2 text-[12px]">
+    <div className="space-y-5">
+      <section className="rounded-2xl bg-sheet p-4 shadow-card">
+        <div className="text-[13px] font-medium text-muted">Sales today</div>
+        <div className="mt-0.5 text-[30px] font-semibold leading-tight tracking-[-0.02em]">{rs(d.revenue)}</div>
+        <div className="mt-3 grid grid-cols-3 gap-2 border-t border-rule pt-3">
           <Stat k="Orders" v={d.orders} /><Stat k="Cash" v={rs(d.cash_sales)} /><Stat k="Credit" v={rs(d.credit_sales)} />
         </div>
-        <div className="mt-2 text-[12px] text-muted">Khata outstanding <b className="text-ink">{rs(d.outstanding_credit)}</b></div>
-      </div>
+        <div className="mt-3 flex items-center justify-between border-t border-rule pt-3 text-[13px]">
+          <span className="text-muted">Owed by customers</span><span className="font-semibold">{rs(d.outstanding_credit)}</span>
+        </div>
+      </section>
 
-      <div className="rounded-2xl border border-rule bg-sheet p-3.5 shadow-2xs">
-        <h3 className="mb-2 text-[13px] font-bold">Low stock alerts</h3>
-        {d.low_stock.length === 0 ? <p className="text-[12px] text-muted">All items above their reorder level.</p> :
-          <ul className="space-y-1.5">{d.low_stock.map((p: any) => (
-            <li key={p.sku} className="flex items-center justify-between gap-2 text-[12.5px]">
-              <span className="truncate font-medium">{p.name}</span>
-              <span className={clsx('shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold', p.stock <= 0 ? 'bg-rose-50 text-margin' : 'bg-chili-soft text-chili')}>
-                {p.stock <= 0 ? 'Out of stock' : qty(p.stock, p.unit)}
-              </span>
-            </li>))}
-          </ul>}
-      </div>
+      <section>
+        <h3 className="mb-2 text-[15px] font-semibold">Low stock</h3>
+        <div className="rounded-2xl bg-sheet shadow-card">
+          {d.low_stock.length === 0 ? <p className="p-4 text-[13px] text-muted">Everything is above its reorder level.</p> :
+            <ul className="divide-y divide-rule">{d.low_stock.map((p: any) => (
+              <li key={p.sku} className="flex items-center justify-between gap-2 px-4 py-2.5 text-[13.5px]">
+                <span className="truncate">{p.name}</span>
+                <span className={clsx('shrink-0 text-[13px] font-medium', p.stock <= 0 ? 'text-margin' : 'text-chili')}>
+                  {p.stock <= 0 ? 'Out of stock' : qty(p.stock, p.unit) + ' left'}
+                </span>
+              </li>))}
+            </ul>}
+        </div>
+      </section>
 
-      <div className="rounded-2xl border border-rule bg-sheet p-3.5 text-[12px] text-muted shadow-2xs">
-        <h3 className="mb-1 text-[13px] font-bold text-ink">AI usage today</h3>
-        <p>{d.ai.gemini_calls} Gemini calls · {d.ai.tokens_today.toLocaleString()} tokens{d.ai.avg_model_ms ? ` · avg ${d.ai.avg_model_ms} ms` : ''}</p>
-        <p className="mt-0.5">{d.ai.messages_today - d.ai.gemini_calls - d.ai.fallback_calls} replies resolved in code (0 tokens).</p>
-        {d.ai.fallback_calls > 0 && <p className="mt-0.5 font-medium text-chili">{d.ai.fallback_calls} used rule fallback.</p>}
-      </div>
+      <section className="rounded-2xl bg-sheet p-4 text-[13px] text-muted shadow-card">
+        <h3 className="mb-1 text-[15px] font-semibold text-ink">AI today</h3>
+        <p>{d.ai.gemini_calls} Gemini calls, {d.ai.tokens_today.toLocaleString()} tokens{d.ai.avg_model_ms ? `, ${(d.ai.avg_model_ms / 1000).toFixed(1)} s average` : ''}.</p>
+        <p className="mt-0.5">{d.ai.messages_today - d.ai.gemini_calls - d.ai.fallback_calls} quick answers handled without the model.</p>
+        {d.ai.fallback_calls > 0 && <p className="mt-0.5 text-chili">{d.ai.fallback_calls} used the backup parser.</p>}
+      </section>
     </div>
   )
 }
 
 function Stat({ k, v }: { k: string; v: any }) {
-  return <div className="min-w-0"><div className="text-[11px] text-muted">{k}</div><div className="truncate font-bold text-ink">{v}</div></div>
+  return <div className="min-w-0"><div className="text-[12px] text-muted">{k}</div><div className="truncate text-[14px] font-semibold">{v}</div></div>
 }

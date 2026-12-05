@@ -19,11 +19,12 @@ from . import config
 from .ai import gemini
 from .db import Base, SessionLocal, engine, get_db
 from .models import (Conversation, Customer, DailyPrice, Decision, LearnedAlias, LedgerEntry, Message, Order, OrderLine,
-                     Product, Setting, StockMovement, Trace)
+                     Product, Setting, StockMovement, Trace, WaDelivery)
 from .seed import _gen_sku, import_catalog, import_customers, import_stock, reset_and_seed
 from .services import agent
 from .services import orders as O
 from .services import whatsapp as WA
+from .services.phone import InvalidPhone, validate_phone
 from .services.outputs import invoice_pdf, ledger_xlsx, stock_xlsx, whatsapp_link, whatsapp_text
 from .services.pricing import base_prices
 
@@ -47,9 +48,27 @@ def startup():
         saved_phone = WA.get_setting(db, "shop_whatsapp", "").strip()
         if saved_phone:
             config.SHOP_PHONE = saved_phone
+        WA.verify_token(db)      # make sure a stable, random verify token exists
+        db.commit()
     finally:
         db.close()
     WA.start_outbox(SessionLocal)
+
+
+@app.middleware("http")
+async def deliver_whatsapp_after_writes(request: Request, call_next):
+    """After any request that can create outbound messages, push them to WhatsApp before returning.
+    Works the same on a long-running server and on Vercel Functions (which have no background threads)."""
+    response = await call_next(request)
+    path = request.url.path
+    if (request.method in ("POST", "PATCH", "PUT", "DELETE") and path.startswith("/api/")
+            and not path.startswith("/api/whatsapp/webhook") and response.status_code < 500):
+        from starlette.concurrency import run_in_threadpool
+        try:
+            await run_in_threadpool(WA.deliver_pending, SessionLocal)
+        except Exception as e:   # delivery problems never break the owner's action
+            logging.getLogger("sauda").warning("WhatsApp delivery error: %s", e)
+    return response
 
 
 @app.exception_handler(O.OrderError)
@@ -119,7 +138,8 @@ def health(db: Session = Depends(get_db)):
     return {"ok": True, "ai_configured": gemini.is_configured(), "model": config.GEMINI_MODEL,
             "fallback_model": config.GEMINI_FALLBACK_MODEL, "shop": config.SHOP_NAME, "shop_ur": config.SHOP_NAME_UR,
             "shop_phone": wa["shop_phone"], "whatsapp_configured": wa["configured"],
-            "duplicate_window_s": config.DUPLICATE_WINDOW_S, "db": config.DATABASE_URL.split(":")[0], "ai": gemini.status()}
+            "duplicate_window_s": config.DUPLICATE_WINDOW_S, "db": config.DATABASE_URL.split(":")[0], "ai": gemini.status(),
+            "ephemeral_db": config.EPHEMERAL_DB, "on_vercel": config.ON_VERCEL}
 
 
 @app.get("/api/samples")
@@ -165,6 +185,10 @@ async def chat_send(phone: str = Form(...), text: str | None = Form(None), clien
             raise HTTPException(415, "Send a voice note (audio) or a photo (image)")
     if not media and not (text or "").strip():
         raise HTTPException(422, "Empty message")
+    try:
+        phone = validate_phone(phone)
+    except InvalidPhone as e:
+        raise HTTPException(422, str(e))
     from starlette.concurrency import run_in_threadpool
     return await run_in_threadpool(agent.handle_inbound, db, phone, kind, (text or "").strip() or None, media, mime,
                                    filename, client_msg_id)
@@ -173,9 +197,18 @@ async def chat_send(phone: str = Form(...), text: str | None = Form(None), clien
 @app.get("/api/chat/{phone}/messages")
 def chat_messages(phone: str, db: Session = Depends(get_db)):
     phone = agent.norm_phone(phone)
-    msgs = db.scalars(select(Message).where(Message.phone == phone).order_by(Message.id))
+    msgs = list(db.scalars(select(Message).where(Message.phone == phone).order_by(Message.id)))
     conv = db.scalar(select(Conversation).where(Conversation.phone == phone))
-    return {"messages": [ser_msg(m) for m in msgs], "pending_question": conv.pending_question if conv else None}
+    dl = {d.message_id: d for d in db.scalars(select(WaDelivery).where(WaDelivery.message_id.in_([m.id for m in msgs])))}
+    out = []
+    for m in msgs:
+        d = ser_msg(m)
+        d["sender"] = "customer" if m.direction == "in" else ("ai" if m.trace_id else "shop")
+        if m.id in dl:
+            d["delivery"] = {"status": dl[m.id].status, "error": dl[m.id].error}
+        out.append(d)
+    return {"messages": out, "pending_question": conv.pending_question if conv else None,
+            "linked": WA.is_linked(db, phone), "window_open": WA.window_open(db, phone), "ai_paused": WA.ai_paused(db, phone)}
 
 
 @app.get("/api/media/{name}")
@@ -447,10 +480,10 @@ class CustomerCreate(BaseModel):
 
 @app.post("/api/customers")
 def create_customer(body: CustomerCreate, db: Session = Depends(get_db)):
-    digits = re.sub(r"\D", "", body.phone or "")
-    if len(digits) < 10:
-        raise HTTPException(400, "Enter a valid phone number (at least 10 digits)")
-    phone = agent.norm_phone(body.phone)
+    try:
+        phone = validate_phone(body.phone)
+    except InvalidPhone as e:
+        raise HTTPException(422, str(e))
     if db.scalar(select(Customer).where(Customer.phone == phone)):
         raise HTTPException(409, f"Customer with number {phone} already exists")
     c = Customer(
@@ -694,30 +727,40 @@ def save_ai_settings(body: AISettingsIn):
         kv["GEMINI_API_KEY"] = config.GEMINI_API_KEY
     kv["GEMINI_MODEL"] = config.GEMINI_MODEL
     kv["GEMINI_FALLBACK_MODEL"] = config.GEMINI_FALLBACK_MODEL
-    env_path.write_text("\n".join(f"{k}={v}" for k, v in kv.items()) + "\n", encoding="utf-8")
+    try:
+        env_path.write_text("\n".join(f"{k}={v}" for k, v in kv.items()) + "\n", encoding="utf-8")
+    except OSError:
+        pass   # read-only filesystem (Vercel): set GEMINI_API_KEY in the project's Environment Variables instead
     return get_ai_settings()
 
 
 @app.get("/api/whatsapp/status")
 def whatsapp_status(db: Session = Depends(get_db)):
-    return WA.get_status(db)
+    st = WA.get_status(db)
+    db.commit()
+    return st
 
 
 class WhatsAppConfigIn(BaseModel):
-    shop_phone: str
-    wa_phone_number_id: str | None = None
-    wa_access_token: str | None = None
-    wa_verify_token: str | None = None
+    phone_number_id: str | None = None
+    access_token: str | None = None
+    app_secret: str | None = None
+    template_name: str | None = None
+    template_lang: str | None = None
+    public_url: str | None = None
+    verify_token: str | None = None
 
 
 @app.post("/api/whatsapp/config")
 def whatsapp_config(body: WhatsAppConfigIn, db: Session = Depends(get_db)):
     try:
-        res = WA.save_config(db, body.shop_phone, body.wa_phone_number_id, body.wa_access_token, body.wa_verify_token)
-        db.commit()
-        return res
+        data = body.model_dump()
+        data["verify_token_in"] = data.pop("verify_token")
+        res = WA.save_config(db, **data)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    db.commit()
+    return res
 
 
 @app.post("/api/whatsapp/check")
@@ -727,6 +770,80 @@ def whatsapp_check(db: Session = Depends(get_db)):
     return res
 
 
+@app.post("/api/whatsapp/disconnect")
+def whatsapp_disconnect(db: Session = Depends(get_db)):
+    for k in ("wa_access_token", "wa_check_ok"):
+        WA.set_setting(db, k, "")
+    db.commit()
+    return WA.get_status(db)
+
+
+@app.get("/api/whatsapp/conversations")
+def whatsapp_conversations(db: Session = Depends(get_db)):
+    return WA.conversations(db)
+
+
+class ContactIn(BaseModel):
+    phone: str
+    name: str | None = None
+    send_template: bool = True
+
+
+@app.post("/api/whatsapp/contacts")
+def whatsapp_add_contact(body: ContactIn, db: Session = Depends(get_db)):
+    """Owner starts a chat with a customer. WhatsApp only lets a business message someone first with an
+    approved template, so we send it (when connected) to open the conversation."""
+    try:
+        c = WA.ensure_customer(db, body.phone, body.name)
+    except InvalidPhone as e:
+        raise HTTPException(422, str(e))
+    result = {"phone": c.phone, "name": c.name, "template": None}
+    if WA.creds(db):
+        WA.link_contact(db, c.phone)
+        if body.send_template:
+            name, _ = WA.template(db)
+            m = Message(phone=c.phone, direction="out", kind="text", text=f"Welcome message sent (template “{name}”)",
+                        attachment={"type": "template", "name": name})
+            db.add(m)
+            db.flush()
+            result["template"] = "queued"
+    db.commit()
+    return result
+
+
+class PhoneIn(BaseModel):
+    phone: str
+
+
+@app.post("/api/whatsapp/template")
+def whatsapp_send_template(body: PhoneIn, db: Session = Depends(get_db)):
+    try:
+        c = WA.ensure_customer(db, body.phone)
+    except InvalidPhone as e:
+        raise HTTPException(422, str(e))
+    if not WA.creds(db):
+        raise HTTPException(409, "Connect WhatsApp first (Phone number ID and access token).")
+    WA.link_contact(db, c.phone)
+    name, _ = WA.template(db)
+    db.add(Message(phone=c.phone, direction="out", kind="text", text=f"Welcome message sent (template “{name}”)",
+                   attachment={"type": "template", "name": name}))
+    db.commit()
+    return {"ok": True}
+
+
+class AiToggleIn(BaseModel):
+    phone: str
+    paused: bool
+
+
+@app.post("/api/whatsapp/ai")
+def whatsapp_ai_toggle(body: AiToggleIn, db: Session = Depends(get_db)):
+    phone = agent.norm_phone(body.phone)
+    WA.set_ai_paused(db, phone, body.paused)
+    db.commit()
+    return {"phone": phone, "ai_paused": body.paused}
+
+
 class OwnerReplyIn(BaseModel):
     phone: str
     text: str
@@ -734,21 +851,28 @@ class OwnerReplyIn(BaseModel):
 
 @app.post("/api/whatsapp/owner-reply")
 def whatsapp_owner_reply(body: OwnerReplyIn, db: Session = Depends(get_db)):
-    """Owner types to a customer from the dashboard. Stored in the chat and delivered to the customer's
-    WhatsApp by the outbox worker (Meta only delivers free-form text within 24h of the customer's last message)."""
-    if not body.text.strip():
-        raise HTTPException(400, "Empty reply")
-    phone = agent.norm_phone(body.phone)
-    from .models import Customer as _C, Conversation as _Conv
-    if not db.scalar(select(_C).where(_C.phone == phone)):
-        db.add(_C(phone=phone, ctype="new"))
-        db.flush()
-    agent.owner_message(db, phone, body.text.strip())
-    cloud = bool(WA._graph(db))
-    if cloud:
-        WA.link_contact(db, phone)
+    """Owner types to a customer. Saved in the chat and delivered to their WhatsApp by the outbox."""
+    text = body.text.strip()
+    if not text:
+        raise HTTPException(400, "Type a message first")
+    if len(text) > 4000:
+        raise HTTPException(400, "Messages can be at most 4,000 characters")
+    try:
+        c = WA.ensure_customer(db, body.phone)
+    except InvalidPhone as e:
+        raise HTTPException(422, str(e))
+    connected = bool(WA.creds(db))
+    if connected:
+        WA.link_contact(db, c.phone)
+    agent.owner_message(db, c.phone, text)
     db.commit()
-    return {"ok": True, "queued_for_whatsapp": cloud}
+    note = None
+    if not connected:
+        note = "Saved in Sauda only: WhatsApp isn't connected, so it wasn't sent to the phone."
+    elif not WA.window_open(db, c.phone):
+        note = ("This customer hasn't messaged in the last 24 hours, so WhatsApp may block a normal message. "
+                "If it shows “Not delivered”, send the welcome message first.")
+    return {"ok": True, "sent_to_whatsapp": connected, "note": note}
 
 
 @app.get("/api/whatsapp/webhook")
@@ -758,43 +882,36 @@ def whatsapp_webhook_verify(
     hub_challenge: str | None = Query(None, alias="hub.challenge"),
     db: Session = Depends(get_db),
 ):
-    expected = WA.get_setting(db, "wa_verify_token", "sauda-verify").strip()
-    if hub_mode == "subscribe" and hub_verify_token == expected and hub_challenge:
+    if hub_mode == "subscribe" and hub_verify_token == WA.verify_token(db) and hub_challenge:
+        WA.set_setting(db, "wa_webhook_verified_at", datetime.now().isoformat(timespec="seconds"))
+        db.commit()
         return PlainTextResponse(hub_challenge)
-    raise HTTPException(403, "Invalid verify token")
+    raise HTTPException(403, "Verify token doesn't match the one shown in Sauda's WhatsApp settings")
 
 
 @app.post("/api/whatsapp/webhook")
 async def whatsapp_webhook_receive(request: Request, background: BackgroundTasks):
-    """Meta calls this for every customer message. We answer 200 at once (Meta retries slow webhooks) and
-    process in a worker thread, so a slow model call can never freeze the dashboard."""
-    payload = await request.json()
-    background.add_task(WA.process_webhook, SessionLocal, payload)
+    """Meta calls this for every customer message and delivery receipt. We verify the signature (when an app
+    secret is set), answer 200 at once, and process in a worker thread so the dashboard never freezes."""
+    raw = await request.body()
+    with SessionLocal() as db:
+        if not WA.verify_signature(db, raw, request.headers.get("x-hub-signature-256")):
+            raise HTTPException(401, "Bad signature")
+    try:
+        payload = json.loads(raw or b"{}")
+    except ValueError:
+        raise HTTPException(400, "Invalid JSON")
+    if config.ON_VERCEL:
+        # serverless: finish the work before responding (Meta retries are de-duplicated by message id)
+        from starlette.concurrency import run_in_threadpool
+        await run_in_threadpool(WA.process_webhook, SessionLocal, payload)
+    else:
+        background.add_task(WA.process_webhook, SessionLocal, payload)
     return {"ok": True}
 
 
-class PublicUrlIn(BaseModel):
-    url: str
-
-
-@app.post("/api/whatsapp/public-url")
-def whatsapp_public_url(body: PublicUrlIn, db: Session = Depends(get_db)):
-    url = body.url.strip().rstrip("/")
-    if url and not url.startswith("https://"):
-        raise HTTPException(400, "Use the https:// address from ngrok or cloudflared")
-    WA.set_setting(db, "public_base_url", url)
-    db.commit()
-    return {"public_base_url": url, "webhook_url": f"{url}/api/whatsapp/webhook" if url else None}
-
-
-@app.get("/api/whatsapp/delivery")
-def whatsapp_delivery(db: Session = Depends(get_db)):
-    return {"last_send": WA.get_setting(db, "wa_last_send", "") or None, "public_base_url": WA.public_base_url(db) or None,
-            "cloud_api_configured": bool(WA._graph(db))}
-
-
 # ------------------------------------------------------------------ frontend
-if config.FRONTEND_DIST.exists():
+if config.FRONTEND_DIST.exists() and not config.ON_VERCEL:
     app.mount("/assets", StaticFiles(directory=config.FRONTEND_DIST / "assets"), name="assets")
 
     @app.get("/{path:path}")

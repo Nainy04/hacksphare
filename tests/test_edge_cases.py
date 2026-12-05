@@ -4,6 +4,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "backend"))
 os.environ["DATABASE_URL"] = "sqlite:////tmp/sauda_edge.db" if os.name != "nt" else "sqlite:///sauda_edge_test.db"
+for _k in ("WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_ACCESS_TOKEN", "WHATSAPP_VERIFY_TOKEN", "WHATSAPP_APP_SECRET"):
+    os.environ[_k] = ""   # tests never use real WhatsApp credentials from .env.whatsapp
 os.environ["GEMINI_API_KEY"] = os.environ.get("EDGE_USE_GEMINI_KEY", "")   # default: deterministic fallback path
 from fastapi.testclient import TestClient
 from app.main import app

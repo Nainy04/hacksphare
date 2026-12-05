@@ -8,17 +8,34 @@ from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(ROOT / ".env")
+load_dotenv(ROOT / ".env.whatsapp")   # WhatsApp Cloud API secrets (git-ignored)
+
+# Running as a Vercel Function: the bundle is read-only, only /tmp is writable, instances are short-lived.
+ON_VERCEL = bool(os.getenv("VERCEL"))
 
 BACKEND_DIR = ROOT / "backend"
 DATA_DIR = Path(os.getenv("SAUDA_DATA_DIR", ROOT / "data"))
-STORAGE_DIR = BACKEND_DIR / "storage"
+STORAGE_DIR = Path("/tmp/sauda") if ON_VERCEL else BACKEND_DIR / "storage"
 UPLOAD_DIR = STORAGE_DIR / "uploads"
 FONT_DIR = Path(__file__).resolve().parent / "fonts"
 FRONTEND_DIST = ROOT / "frontend" / "dist"
 
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{STORAGE_DIR / 'sauda.db'}")
+
+
+def _database_url() -> str:
+    """DATABASE_URL (or POSTGRES_URL from Vercel's Postgres/Neon integration); SQLite file otherwise.
+    On Vercel, SQLite lives in /tmp and is lost when the instance recycles - use Postgres there."""
+    url = (os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URL") or "").strip()
+    for prefix in ("postgres://", "postgresql://"):
+        if url.startswith(prefix):
+            url = "postgresql+psycopg://" + url[len(prefix):]
+    return url or f"sqlite:///{STORAGE_DIR / 'sauda.db'}"
+
+
+DATABASE_URL = _database_url()
+EPHEMERAL_DB = ON_VERCEL and DATABASE_URL.startswith("sqlite")
 
 # ---- Gemini -------------------------------------------------------------
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
@@ -33,8 +50,13 @@ AI_COOLDOWN_S = float(os.getenv("AI_COOLDOWN_S", "30"))     # skip the model thi
 
 # ---- WhatsApp (Meta Cloud API) -----------------------------------------
 # Public HTTPS address of this app (ngrok / cloudflared), used for webhook + invoice PDF links
-PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
-WA_GRAPH_VERSION = os.getenv("WA_GRAPH_VERSION", "v21.0")
+_vercel_host = os.getenv("VERCEL_PROJECT_PRODUCTION_URL", "").strip()
+PUBLIC_BASE_URL = (os.getenv("PUBLIC_BASE_URL") or (f"https://{_vercel_host}" if _vercel_host else "")).rstrip("/")
+WA_GRAPH_VERSION = os.getenv("WHATSAPP_API_VERSION") or os.getenv("WA_GRAPH_VERSION", "v21.0")
+WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "").strip()
+WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN", "").strip()
+WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "").strip()
+WHATSAPP_APP_SECRET = os.getenv("WHATSAPP_APP_SECRET", "").strip()
 
 # ---- Shop & business rules (deterministic) ------------------------------
 SHOP_NAME = os.getenv("SHOP_NAME", "Sauda Kiryana & Wholesale")

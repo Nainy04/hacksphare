@@ -3,6 +3,7 @@ export type Msg = {
   id: number; direction: 'in' | 'out'; kind: string; text: string; transcript?: string | null
   media_url?: string | null; options: Option[]; attachment?: { type: string; url: string; label: string; order_id: number; version: number } | null
   trace_id?: number | null; order_id?: number | null; created_at: string
+  sender?: 'customer' | 'ai' | 'shop'; delivery?: { status: string; error: string | null }
 }
 export type Line = {
   id: number; sku: string | null; name: string; name_ur?: string | null; raw_text: string; item_phrase: string; qty: number; unit: string
@@ -48,7 +49,7 @@ export const api = {
   health: () => req<any>('/api/health'),
   samples: () => req<any[]>('/api/samples'),
   conversations: () => req<any[]>('/api/conversations'),
-  messages: (phone: string) => req<{ messages: Msg[]; pending_question: any }>(`/api/chat/${encodeURIComponent(phone)}/messages`),
+  messages: (phone: string) => req<{ messages: Msg[]; pending_question: any; linked?: boolean; window_open?: boolean; ai_paused?: boolean }>(`/api/chat/${encodeURIComponent(phone)}/messages`),
   send: (phone: string, text: string | null, file?: File | Blob | null, filename?: string) => {
     const fd = new FormData()
     fd.append('phone', phone)
@@ -80,11 +81,17 @@ export const api = {
   reset: () => req<any>('/api/admin/reset', { method: 'POST' }),
   aiSettings: () => req<any>('/api/settings/ai'),
   saveAiSettings: (body: { api_key?: string; model?: string; fallback_model?: string }) => req<any>('/api/settings/ai', json('POST', body)),
-  whatsappStatus: () => req<any>('/api/whatsapp/status'),
-  whatsappConfig: (body: { shop_phone: string; wa_phone_number_id?: string; wa_access_token?: string; wa_verify_token?: string }) =>
-    req<any>('/api/whatsapp/config', json('POST', body)),
-  whatsappCheck: () => req<any>('/api/whatsapp/check', { method: 'POST' }),
-  whatsappOwnerReply: (phone: string, text: string) => req<any>('/api/whatsapp/owner-reply', json('POST', { phone, text })),
+  whatsappStatus: () => req<WaStatus>('/api/whatsapp/status'),
+  whatsappConfig: (body: Partial<{ phone_number_id: string; access_token: string; app_secret: string; template_name: string; template_lang: string; public_url: string; verify_token: string }>) =>
+    req<WaStatus>('/api/whatsapp/config', json('POST', body)),
+  whatsappCheck: () => req<WaStatus>('/api/whatsapp/check', { method: 'POST' }),
+  whatsappDisconnect: () => req<WaStatus>('/api/whatsapp/disconnect', { method: 'POST' }),
+  whatsappConversations: () => req<WaConversation[]>('/api/whatsapp/conversations'),
+  whatsappAddContact: (phone: string, name: string, send_template: boolean) =>
+    req<{ phone: string; name: string | null; template: string | null }>('/api/whatsapp/contacts', json('POST', { phone, name, send_template })),
+  whatsappTemplate: (phone: string) => req<any>('/api/whatsapp/template', json('POST', { phone })),
+  whatsappAi: (phone: string, paused: boolean) => req<any>('/api/whatsapp/ai', json('POST', { phone, paused })),
+  whatsappOwnerReply: (phone: string, text: string) => req<{ ok: boolean; sent_to_whatsapp: boolean; note: string | null }>('/api/whatsapp/owner-reply', json('POST', { phone, text })),
 }
 
 export const rs = (n: number) => 'Rs ' + (Number.isInteger(n) ? n.toLocaleString('en-PK') : n.toLocaleString('en-PK', { maximumFractionDigits: 2 }))
@@ -98,4 +105,17 @@ export const timeAgo = (iso: string) => {
 export const STATUS_LABEL: Record<string, string> = {
   pending_clarification: 'Needs clarification', pending_confirmation: 'Awaiting customer yes', pending_owner_approval: 'Needs your approval',
   confirmed: 'New', packed: 'Packed', delivered: 'Delivered', cancelled: 'Cancelled',
+}
+
+export type WaCheck = { key: string; state: 'ok' | 'todo' | 'error'; title: string; detail: string }
+export type WaStatus = {
+  connected: boolean; configured: boolean; has_credentials: boolean; shop_phone: string; display_phone: string | null
+  verified_name: string | null; phone_number_id: string; has_token: boolean; app_secret_set: boolean; from_env_file?: boolean
+  api_version?: string; verify_token: string; public_url: string | null; webhook_url: string | null
+  webhook_verified_at: string | null; last_inbound_at: string | null; template_name: string; template_lang: string
+  ai_configured: boolean; checks?: WaCheck[]
+}
+export type WaConversation = {
+  phone: string; pretty: string; name: string | null; type: string; balance: number; credit_limit: number
+  last_text: string; last_at: string | null; last_dir: string | null; linked: boolean; window_open: boolean; ai_paused: boolean
 }

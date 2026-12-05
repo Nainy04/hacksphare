@@ -56,7 +56,7 @@ def last_order(db: Session, customer: Customer | None) -> Order | None:
 def match_item(db: Session, phrase: str, brand: str | None, customer: Customer | None,
                model_hint: str | None = None) -> MatchResult:
     q = _clean(f"{brand or ''} {phrase}") or phrase.lower()
-    products = list(db.scalars(select(Product).where(Product.active.is_(True))))
+    products = list(db.scalars(select(Product).where(Product.active.is_(True)).order_by(Product.sku)))
     scored: dict[str, dict] = {}
     for p in products:
         names = [p.name.lower(), p.sku.lower()] + [a.lower() for a in (p.aliases or [])]
@@ -86,7 +86,7 @@ def match_item(db: Session, phrase: str, brand: str | None, customer: Customer |
         scored[model_hint]["score"] += 6
         scored[model_hint]["reasons"].append("Gemini semantic hint +6")
 
-    cands = sorted((c for c in scored.values() if c["score"] >= 72), key=lambda c: -c["score"])
+    cands = sorted((c for c in scored.values() if c["score"] >= 72), key=lambda c: (-c["score"], c["sku"]))
     if not cands and model_hint and model_hint in scored:
         c = scored[model_hint]
         c["score"] = 75

@@ -52,7 +52,7 @@ def price_line(db: Session, p: Product, qty: float) -> dict:
 def substitute_groups(db: Session) -> dict[str, set[str]]:
     """Aliases shared by 2+ products define interchangeable groups (e.g. 'doodh', 'chawal')."""
     groups: dict[str, set[str]] = {}
-    for p in db.scalars(select(Product).where(Product.active.is_(True))):
+    for p in db.scalars(select(Product).where(Product.active.is_(True)).order_by(Product.sku)):
         for a in p.aliases or []:
             groups.setdefault(a.lower(), set()).add(p.sku)
     return {k: v for k, v in groups.items() if len(v) > 1}
@@ -68,7 +68,7 @@ def find_substitute(db: Session, p: Product, qty: float, exclude: set[str] | Non
     cands -= exclude
     best = None
     my_price = price_line(db, p, qty)
-    for sku in cands:
+    for sku in sorted(cands):
         s = db.get(Product, sku)
         if not s or not s.active or s.stock < qty or s.unit != p.unit:
             continue

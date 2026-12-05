@@ -12,12 +12,9 @@ const td = 'px-3.5 py-2.5 text-[13px]'
 export function Page({ title, ur, actions, children }: { title: string; ur: string; actions?: React.ReactNode; children: React.ReactNode }) {
   return (
     <div className="scroll-thin h-full min-h-0 w-full min-w-0 overflow-y-auto overflow-x-hidden">
-      <div className="mx-auto flex min-h-full max-w-7xl flex-col gap-4 px-4 py-5 sm:px-6">
+      <div className="mx-auto flex min-h-full max-w-7xl flex-col gap-5 px-6 pb-8 pt-6">
         <header className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-baseline gap-3">
-            <h1 className="text-xl font-extrabold tracking-tight sm:text-2xl">{title}</h1>
-            <span className="urdu text-base text-muted sm:text-lg">{ur}</span>
-          </div>
+          <h1 className="text-[28px] font-semibold leading-tight" data-ur={ur}>{title}</h1>
           {actions}
         </header>
         {children}
@@ -43,7 +40,7 @@ export function OrdersView({ onOpen }: { onOpen: (id: number) => void }) {
           {['pending_clarification', 'pending_confirmation', 'pending_owner_approval', 'confirmed', 'packed', 'delivered', 'cancelled'].map(s => <option key={s} value={s}>{s.replace(/_/g, ' ')}</option>)}
         </select>
       </div>}>
-      <div className="overflow-x-auto rounded-2xl border border-rule bg-sheet shadow-xs">
+      <div className="overflow-x-auto rounded-2xl bg-sheet shadow-card shadow-xs">
         <table className="w-full min-w-[700px]">
           <thead className="border-b border-rule bg-page/60"><tr><th className={th}>#</th><th className={th}>Customer</th><th className={th}>Items</th><th className={th}>Status</th><th className={th}>Version</th><th className={clsx(th, 'text-right')}>Total</th><th className={th}>Updated</th></tr></thead>
           <tbody className="divide-y divide-rule-soft">
@@ -127,7 +124,7 @@ export function StockView() {
       {notice && <div className="rounded-xl border border-leaf/30 bg-leaf-soft px-3.5 py-2 text-[13px] font-medium text-leaf">{notice}</div>}
       {err && <div className="rounded-xl border border-margin/30 bg-rose-50 px-3.5 py-2 text-[13px] text-margin">{err}</div>}
 
-      <div className="overflow-x-auto rounded-2xl border border-rule bg-sheet shadow-xs">
+      <div className="overflow-x-auto rounded-2xl bg-sheet shadow-card shadow-xs">
         <table className="w-full min-w-[920px]">
           <thead className="border-b border-rule bg-page/60">
             <tr>
@@ -286,7 +283,7 @@ function ProductModal({ product, onClose, onSaved }: { product: Product | null; 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-xs" onClick={onClose}>
       <div role="dialog" aria-label={isNew ? 'Add Stock Item' : `Edit ${product?.name}`} onClick={e => e.stopPropagation()}
-        className="w-full max-w-lg rounded-2xl border border-rule bg-sheet p-5 shadow-2xl">
+        className="w-full max-w-lg rounded-2xl bg-sheet shadow-card p-5 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-bold">{isNew ? 'Add New Stock Item' : `Edit ${product.name}`}</h2>
           <button onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-page"><X className="size-4" /></button>
@@ -391,7 +388,7 @@ function MovementsModal({ sku, onClose }: { sku: string; onClose: () => void }) 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-xs" onClick={onClose}>
       <div role="dialog" aria-label={`Stock movements ${sku}`} onClick={e => e.stopPropagation()}
-        className="w-full max-w-lg rounded-2xl border border-rule bg-sheet p-5 shadow-2xl">
+        className="w-full max-w-lg rounded-2xl bg-sheet shadow-card p-5 shadow-2xl">
         <div className="mb-3 flex items-center justify-between">
           <h2 className="text-lg font-bold">Stock Movements · <span className="font-mono">{sku}</span></h2>
           <button onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-page"><X className="size-4" /></button>
@@ -489,7 +486,7 @@ export function CustomersView({ onOpen }: { onOpen: (id: number) => void }) {
 
         {c && (
           <div className="min-w-0 space-y-4">
-            <div className="ledger ledger-pad rounded-2xl border border-rule py-4 pr-4 shadow-xs">
+            <div className="rounded-2xl border border-rule py-4 pr-4 shadow-xs">
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div>
                   <h2 className="text-xl font-bold">{c.name ?? 'Unknown name'}</h2>
@@ -512,13 +509,13 @@ export function CustomersView({ onOpen }: { onOpen: (id: number) => void }) {
               </form>
             </div>
             <div className="grid gap-4 lg:grid-cols-2">
-              <section className="rounded-2xl border border-rule bg-sheet p-4 shadow-2xs">
+              <section className="rounded-2xl bg-sheet shadow-card p-4 ">
                 <h3 className="mb-2 font-bold">Usual items</h3>
                 {c.usual.length === 0 ? <p className="text-[12px] text-muted">No history yet.</p> : <ul className="space-y-1 text-[13px]">{c.usual.map((u: any) => <li key={u.sku} className="flex justify-between"><span>{u.name}</span><span className="font-semibold text-muted">{u.count}x</span></li>)}</ul>}
                 <h3 className="mb-1.5 mt-4 font-bold">Learned from your corrections</h3>
                 {c.learned.length === 0 ? <p className="text-[12px] text-muted">Correct an item on any order and it shows here.</p> : <ul className="space-y-1 text-[13px]">{c.learned.map((l: any, i: number) => <li key={i}>“{l.phrase}” → <span className="font-mono text-pen">{l.sku}</span> <span className="text-muted">(x{l.weight})</span></li>)}</ul>}
               </section>
-              <section className="rounded-2xl border border-rule bg-sheet p-4 shadow-2xs">
+              <section className="rounded-2xl bg-sheet shadow-card p-4 ">
                 <h3 className="mb-2 font-bold">Orders</h3>
                 {c.orders.length === 0 ? <p className="text-[12px] text-muted">No orders yet.</p> : (
                   <ul className="divide-y divide-rule-soft text-[13px]">{c.orders.map((o: any) => (
@@ -527,7 +524,7 @@ export function CustomersView({ onOpen }: { onOpen: (id: number) => void }) {
                 )}
               </section>
             </div>
-            <section className="overflow-x-auto rounded-2xl border border-rule bg-sheet p-4 shadow-2xs">
+            <section className="overflow-x-auto rounded-2xl bg-sheet shadow-card p-4 ">
               <h3 className="mb-2 font-bold">Khata entries</h3>
               <LedgerTable rows={c.ledger} />
             </section>
@@ -587,7 +584,7 @@ function CustomerModal({ customer, onClose, onSaved }: { customer: any | null; o
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 p-4 backdrop-blur-xs" onClick={onClose}>
       <div role="dialog" aria-label={isNew ? 'Add Customer' : 'Edit Customer'} onClick={e => e.stopPropagation()}
-        className="w-full max-w-md rounded-2xl border border-rule bg-sheet p-5 shadow-2xl">
+        className="w-full max-w-md rounded-2xl bg-sheet shadow-card p-5 shadow-2xl">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-lg font-bold">{isNew ? 'Add New Customer' : 'Edit Customer'}</h2>
           <button onClick={onClose} className="rounded-lg p-1.5 text-muted hover:bg-page"><X className="size-4" /></button>
@@ -665,19 +662,19 @@ export function KhataView() {
   return (
     <Page title="Khata & Daily Sales" ur="کھاتہ" actions={<a href="/api/export/ledger.xlsx" className="inline-flex items-center gap-1.5 rounded-xl bg-spine px-3.5 py-2 text-[13px] font-semibold text-white hover:bg-spine-deep"><Download className="size-4" />Sales &amp; credit ledger (.xlsx)</a>}>
       {d && <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <section className="min-w-0 rounded-2xl border border-rule bg-sheet p-4 shadow-xs">
+        <section className="min-w-0 rounded-2xl bg-sheet shadow-card p-4 shadow-xs">
           <h3 className="mb-2 font-bold">Sales by hour, today</h3>
           <div className="h-48"><ResponsiveContainer><BarChart data={d.hourly}><XAxis dataKey="hour" fontSize={11} tickLine={false} axisLine={false} /><YAxis fontSize={11} tickLine={false} axisLine={false} width={50} />
             <Tooltip formatter={(v: any) => rs(Number(v))} cursor={{ fill: '#edf2ef' }} /><Bar dataKey="total" fill="#2563eb" radius={[6, 6, 0, 0]} /></BarChart></ResponsiveContainer></div>
         </section>
-        <section className="min-w-0 rounded-2xl border border-rule bg-sheet p-4 shadow-xs">
+        <section className="min-w-0 rounded-2xl bg-sheet shadow-card p-4 shadow-xs">
           <h3 className="mb-2 font-bold">Top items today</h3>
           {d.top_items.length === 0 ? <p className="text-[12px] text-muted">No confirmed sales yet today.</p> :
             <ul className="space-y-1.5 text-[13px]">{d.top_items.map((t: any) => <li key={t.sku} className="flex justify-between"><span>{t.name}</span><b className="text-pen">{rs(t.total)}</b></li>)}</ul>}
           <div className="mt-3 border-t border-rule pt-2 text-[13px]">Revenue <b>{rs(d.revenue)}</b> · avg order <b>{rs(d.avg_order)}</b></div>
         </section>
       </div>}
-      <section className="rounded-2xl border border-rule bg-sheet p-4 shadow-xs"><h3 className="mb-2 font-bold">Credit ledger</h3><LedgerTable rows={data} showCustomer /></section>
+      <section className="rounded-2xl bg-sheet shadow-card p-4 shadow-xs"><h3 className="mb-2 font-bold">Credit ledger</h3><LedgerTable rows={data} showCustomer /></section>
     </Page>
   )
 }
@@ -690,7 +687,7 @@ export function DataView() {
     catch (e: any) { setLog(l => [`${label} failed: ${e.message}`, ...l]) }
   }
   const upload = (kind: string, label: string, accept: string, help: string) => (
-    <label className="flex cursor-pointer flex-col gap-1.5 rounded-2xl border border-dashed border-rule bg-sheet p-4 shadow-2xs transition-colors hover:border-pen hover:bg-pen-soft/20">
+    <label className="flex cursor-pointer flex-col gap-1.5 rounded-2xl border border-dashed border-rule bg-sheet p-4  transition-colors hover:border-pen hover:bg-pen-soft/20">
       <span className="flex items-center gap-2 font-bold text-ink"><Upload className="size-4 text-pen" />{label}</span>
       <span className="text-[12px] text-muted">{help}</span>
       <input type="file" accept={accept} hidden onChange={e => { const f = e.target.files?.[0]; if (f) run(label, () => api.importFile(kind, f)); e.target.value = '' }} />
@@ -711,7 +708,7 @@ export function DataView() {
         <button onClick={() => confirm('Reset everything and reload the files in data/? All orders, messages and traces are deleted.') && run('Reset', api.reset)}
           className="inline-flex items-center gap-1.5 rounded-xl border border-margin/40 bg-white px-3.5 py-2 text-[13px] font-semibold text-margin hover:bg-rose-50"><RotateCcw className="size-4" />Reset to data files</button>
       </div>
-      {log.length > 0 && <pre className="max-h-64 overflow-auto rounded-2xl border border-rule bg-sheet p-3.5 font-mono text-[11.5px] scroll-thin">{log.join('\n')}</pre>}
+      {log.length > 0 && <pre className="max-h-64 overflow-auto rounded-2xl bg-sheet shadow-card p-3.5 font-mono text-[11.5px] scroll-thin">{log.join('\n')}</pre>}
     </Page>
   )
 }

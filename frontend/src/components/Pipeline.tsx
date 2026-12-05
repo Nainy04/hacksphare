@@ -12,7 +12,7 @@ export function Pipeline({ trace, busy, onOpen }: { trace: Trace | null; busy: b
   const steps = trace?.steps ?? []
   const byStage = (s: string) => steps.filter(x => x.stage === s)
   return (
-    <div className="min-w-0 rounded-2xl border border-rule bg-sheet px-4 py-3 shadow-xs">
+    <div className="min-w-0 rounded-2xl bg-sheet shadow-card px-4 py-3 shadow-xs">
       <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <Activity className="size-4 text-leaf" />

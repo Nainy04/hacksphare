@@ -55,8 +55,9 @@ export function Phone({
     let tr: Trace | null = null
     try {
       if (mode === 'owner' && !file && t?.trim()) {
-        await api.whatsappOwnerReply(phone, t.trim())
+        const r = await api.whatsappOwnerReply(phone, t.trim())
         setText('')
+        if (r?.note) setErr(r.note)
         qc.invalidateQueries()
       } else {
         const res = await api.send(phone, t, file, filename)
@@ -86,14 +87,14 @@ export function Phone({
   }
 
   function pickNumber() {
-    const n = newNum.trim()
-    if (n.replace(/\D/g, '').length < 10) { setErr('Enter a full number, e.g. 0333 1234567'); return }
+    const n = normalizePhone(newNum)
+    if (!n) { setErr('Enter a valid mobile number: 03XX XXXXXXX or +92 3XX XXXXXXX'); return }
     setPhone(n); setNewNum(''); setErr(null)
   }
 
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-col">
-      <div className={clsx('flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-rule bg-sheet shadow-sm', compact && 'rounded-2xl')}>
+      <div className={clsx('flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl bg-sheet shadow-card', compact && 'rounded-2xl')}>
         {/* header */}
         <div className="flex flex-wrap items-center justify-between gap-2 bg-spine px-4 py-3 text-spine-ink">
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -134,7 +135,7 @@ export function Phone({
         {/* thread */}
         <div ref={scroller} className="ruled scroll-thin flex-1 space-y-2.5 overflow-y-auto px-4 py-3" aria-live="polite">
           {messages.length === 0 && (
-            <div className="mx-auto mt-10 max-w-[300px] rounded-2xl border border-rule bg-sheet p-4 text-center text-[13px] text-muted shadow-xs">
+            <div className="mx-auto mt-10 max-w-[300px] rounded-2xl bg-sheet shadow-card p-4 text-center text-[13px] text-muted shadow-xs">
               <p className="font-semibold text-ink">No messages with {phone} yet</p>
               <p className="mt-1">Send a text order, record a voice note, or attach a handwritten list photo below.</p>
             </div>
@@ -147,7 +148,7 @@ export function Phone({
         {/* composer */}
         <div className="relative border-t border-rule bg-sheet p-3">
           {showSamples && (
-            <div className="absolute inset-x-3 bottom-full mb-2 max-h-64 overflow-y-auto rounded-2xl border border-rule bg-sheet p-2 shadow-xl scroll-thin">
+            <div className="absolute inset-x-3 bottom-full mb-2 max-h-64 overflow-y-auto rounded-2xl bg-sheet shadow-card p-2 shadow-xl scroll-thin">
               <div className="px-2 pb-1.5 pt-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted">Sample customer messages</div>
               {samples.map((s: any, i: number) => (
                 <button key={i} onClick={() => { setMode('customer'); setPhone(s.from); setText(s.text); setShowSamples(false) }}
@@ -256,4 +257,19 @@ export function WaText({ text }: { text: string }) {
       })}
     </div>
   )
+}
+
+/** Pakistani mobile (03XXXXXXXXX / 923XXXXXXXXX / +92 3XX…) or international +<country><number> (11-15 digits). */
+export function normalizePhone(raw: string): string | null {
+  const s = raw.trim()
+  const d = s.replace(/[\s\-().]/g, '')
+  if (!/^\+?\d+$/.test(d)) return null
+  const digits = d.replace('+', '')
+  let pk = ''
+  if (/^03\d{9}$/.test(digits)) pk = '92' + digits.slice(1)
+  else if (/^923\d{9}$/.test(digits)) pk = digits
+  else if (/^3\d{9}$/.test(digits)) pk = '92' + digits
+  if (pk) return `+92-${pk.slice(2, 5)}-${pk.slice(5)}`
+  if (d.startsWith('+') && digits.length >= 11 && digits.length <= 15 && !digits.startsWith('0')) return '+' + digits
+  return null
 }
