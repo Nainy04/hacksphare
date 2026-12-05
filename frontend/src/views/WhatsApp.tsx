@@ -29,6 +29,9 @@ export function WhatsAppView({ onOpenTrace, onRun }: Props) {
   const [showNew, setShowNew] = useState(false)
   const [showSetup, setShowSetup] = useState(false)
   const current = active ?? convs[0]?.phone ?? null
+  // Lock the open chat once the list loads: the list re-sorts on every new message,
+  // and following convs[0] would swap (and remount) the thread under the owner.
+  useEffect(() => { if (!active && convs[0]) setActive(convs[0].phone) }, [active, convs])
   const list = convs.filter(c => `${c.name ?? ''} ${c.phone} ${c.pretty}`.toLowerCase().includes(query.toLowerCase()))
   const conv = convs.find(c => c.phone === current)
 
@@ -148,7 +151,7 @@ function Tag({ children, active }: { children: React.ReactNode; active: boolean 
 /* ------------------------------------------------------------------ thread */
 function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; conv?: WaConversation; status?: WaStatus } & Props) {
   const qc = useQueryClient()
-  const { data } = useQuery({ queryKey: ['messages', phone], queryFn: () => api.messages(phone), refetchInterval: 3000 })
+  const { data, isPending } = useQuery({ queryKey: ['messages', phone], queryFn: () => api.messages(phone), refetchInterval: 4000 })
   const messages = useMemo(() => data?.messages ?? [], [data?.messages])
   const [mode, setMode] = useState<'shop' | 'customer'>('shop')
   const [text, setText] = useState('')
@@ -168,7 +171,19 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
   const aiPaused = data?.ai_paused ?? conv?.ai_paused ?? false
   const needsTemplate = connected && !(data?.window_open ?? conv?.window_open)
 
-  useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight }) }, [messages.length, busy])
+  const atBottom = useRef(true)
+  const onScroll = () => {
+    const el = scroller.current
+    if (el) atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+  }
+  useEffect(() => {
+    const el = scroller.current
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight
+  }, [messages.length, busy])
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ['messages', phone] })
+    qc.invalidateQueries({ queryKey: ['wa-convs'] })
+  }
   useEffect(() => {
     if (cap.stage !== 'recording' && cap.stage !== 'reading') return
     const t = setInterval(() => setNow(Date.now()), 200)
@@ -179,10 +194,10 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
   })   // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => { recRef.current?.cancel(); uploadRef.current?.() }, [])
 
-  const toggleAi = useMutation({ mutationFn: () => api.whatsappAi(phone, !aiPaused), onSuccess: () => qc.invalidateQueries() })
+  const toggleAi = useMutation({ mutationFn: () => api.whatsappAi(phone, !aiPaused), onSuccess: () => refresh() })
   const template = useMutation({
     mutationFn: () => api.whatsappTemplate(phone),
-    onSuccess: () => { setNote({ tone: 'info', text: `Welcome message sent. Once ${conv?.name ?? 'the customer'} replies, you can chat freely for 24 hours.` }); qc.invalidateQueries() },
+    onSuccess: () => { setNote({ tone: 'info', text: `Welcome message sent. Once ${conv?.name ?? 'the customer'} replies, you can chat freely for 24 hours.` }); refresh() },
     onError: (e: any) => setNote({ tone: 'error', text: e.message }),
   })
 
@@ -200,7 +215,8 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
         if (res.trace_id) tr = await api.trace(res.trace_id)
       }
       setText('')
-      qc.invalidateQueries()
+      atBottom.current = true
+      refresh()
     } catch (e: any) { setNote({ tone: 'error', text: e.message }) }
     finally { setBusy(false); if (mode === 'customer') onRun(tr, false) }
   }
@@ -259,7 +275,8 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
       const res = await api.confirmInput({ analysis_id: a.analysis_id, phone, ...p })
       if (res.trace_id) tr = await api.trace(res.trace_id)
       setCap({ stage: 'idle' })
-      qc.invalidateQueries()
+      atBottom.current = true
+      refresh()
     } catch (e: any) { setNote({ tone: 'error', text: e.message }) }
     finally { setBusy(false); onRun(tr, false) }
   }
@@ -299,8 +316,8 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
         </label>
       </div>
 
-      <div ref={scroller} className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4" aria-live="polite">
-        {messages.length === 0 && (
+      <div ref={scroller} onScroll={onScroll} className="scroll-thin min-h-0 flex-1 overflow-y-auto px-5 py-4" style={{ overflowAnchor: 'none' }}>
+        {!isPending && messages.length === 0 && (
           <div className="mx-auto mt-16 max-w-xs text-center text-[13px] text-muted">
             <p className="text-[15px] font-semibold text-ink">No messages yet</p>
             <p className="mt-1">{connected ? 'Send the welcome message to start the chat on WhatsApp, or test an order as the customer.' : 'Type below. Switch to “Test as customer” to try an order with the AI.'}</p>
