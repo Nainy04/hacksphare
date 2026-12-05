@@ -1,0 +1,13 @@
+.env
+__pycache__/
+*.pyc
+backend/storage/*.db*
+backend/storage/uploads/*
+!backend/storage/uploads/.gitkeep
+frontend/node_modules/
+.venv/
+venv/
+*.db
+*.db-shm
+*.db-wal
+.vscode/

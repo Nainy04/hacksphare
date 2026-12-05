@@ -1,0 +1,90 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Bricolage Grotesque Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-urdu: "Noto Nastaliq Urdu", serif;
+
+  --color-spine: #0f2922;
+  --color-spine-deep: #091b16;
+  --color-spine-ink: #ecfdf5;
+  --color-page: #f3f6f5;
+  --color-sheet: #ffffff;
+  --color-rule: #dce4e0;
+  --color-rule-soft: #edf2ef;
+  --color-margin: #e11d48;
+  --color-ink: #0f172a;
+  --color-muted: #64748b;
+  --color-pen: #2563eb;
+  --color-pen-soft: #eff6ff;
+  --color-marker: #fef08a;
+  --color-leaf: #059669;
+  --color-leaf-soft: #ecfdf5;
+  --color-chili: #d97706;
+  --color-chili-soft: #fffbeb;
+}
+
+html, body, #root {
+  height: 100%;
+  width: 100%;
+  overflow-x: hidden;
+}
+
+body {
+  margin: 0;
+  background: var(--color-page);
+  color: var(--color-ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  font-variant-numeric: tabular-nums;
+}
+
+/* subtle ruled accent for ledger / invoice cards */
+.ledger {
+  background-color: var(--color-sheet);
+  background-image:
+    linear-gradient(to right, transparent 22px, rgba(225, 29, 72, .22) 22px, rgba(225, 29, 72, .22) 23px, transparent 23px, transparent 26px, rgba(225, 29, 72, .22) 26px, rgba(225, 29, 72, .22) 27px, transparent 27px),
+    repeating-linear-gradient(to bottom, transparent 0, transparent 29px, var(--color-rule-soft) 29px, var(--color-rule-soft) 30px);
+}
+.ruled {
+  background-color: #f8faf9;
+  background-image: radial-gradient(rgba(15, 23, 42, .035) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+.ledger-pad { padding-left: 38px; }
+
+.urdu { font-family: var(--font-urdu); line-height: 2; direction: rtl; }
+
+/* highlighter stroke for changed values */
+.marker {
+  background: linear-gradient(100deg, transparent 2%, var(--color-marker) 4%, var(--color-marker) 94%, transparent 97%);
+  padding: 0 .3em;
+  border-radius: 4px;
+}
+
+/* perforated receipt edge */
+.perf { position: relative; }
+.perf::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -5px; height: 5px;
+  background: radial-gradient(circle at 5px 0, transparent 3.5px, var(--color-sheet) 4px) 0 0 / 10px 5px repeat-x;
+}
+
+:focus-visible { outline: 2px solid var(--color-pen); outline-offset: 2px; border-radius: 6px; }
+
+.scroll-thin { scrollbar-width: thin; scrollbar-color: #cbd5e1 transparent; }
+
+@keyframes stage-in { from { opacity: .25; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+.stage-in { animation: stage-in .28s cubic-bezier(.2, .7, .2, 1) both; }
+@keyframes scan { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+.scanning {
+  background-image: linear-gradient(90deg, transparent 0%, rgba(37, 99, 235, .14) 50%, transparent 100%);
+  background-size: 35% 100%; background-repeat: no-repeat; animation: scan 1.1s linear infinite;
+}
+@keyframes rec { 50% { opacity: .35; } }
+.rec { animation: rec 1s ease-in-out infinite; }
+
+@media (prefers-reduced-motion: reduce) {
+  .stage-in, .scanning, .rec { animation: none !important; }
+}

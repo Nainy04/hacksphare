@@ -1,0 +1,19 @@
+[
+  {
+    "phone": "+92-300-5550192",
+    "name": "Tariq Mahmood",
+    "type": "household",
+    "credit_limit": 5000,
+    "balance": 1200,
+    "orders": [
+      {
+        "days_ago": 3,
+        "payment_mode": "credit",
+        "items": [
+          {"sku": "RICE-01", "qty": 2, "unit": "kg"},
+          {"sku": "MILK-01", "qty": 1, "unit": "pack"}
+        ]
+      }
+    ]
+  }
+]
