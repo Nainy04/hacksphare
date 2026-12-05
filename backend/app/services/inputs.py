@@ -90,7 +90,19 @@ def preview_items(db: Session, cust: Customer, ex: Extraction) -> list[dict]:
     return out
 
 
-def analyze(db: Session, phone: str, kind: str, raw: bytes) -> dict:
+def _short_reason(err: str) -> str:
+    """Turn the JSON list of model attempts into 'model: error; model: error'."""
+    try:
+        import json as _json
+        items = _json.loads(err)
+        parts = [f"{a.get('model', '?')}: {str(a.get('error', ''))[:70]}" for a in items if not a.get("ok")]
+        return "; ".join(parts) or err
+    except Exception:
+        return err
+
+
+def analyze(db: Session, phone: str, kind: str, raw: bytes, transcript: str | None = None,
+            speech_lang: str | None = None) -> dict:
     phone = _phone(phone)
     cust, conv = _customer(db, phone)
     tr = agent.TraceRec(phone, kind)
@@ -109,10 +121,24 @@ def analyze(db: Session, phone: str, kind: str, raw: bytes) -> dict:
     if kind == "image" and info.get("blank"):
         result.update(relevant=False, image_kind="blank", message=agent.t("irrelevant_image", "english"))
         tr.step("understand", "blank image detected in code - no model call", info, "warn")
-    else:
+    elif kind == "audio" and (transcript or "").strip():
+        # Speech-to-text already happened in the browser (Web Speech API): only the text goes to the AI.
+        heard = transcript.strip()[:2000]
+        roman = to_roman(heard) if has_urdu(heard) else heard
+        tr.step("understand", f"speech-to-text in the browser ({speech_lang or 'auto'}), no audio sent to the AI",
+                {"transcript": heard, "roman": roman})
+        ex = agent._extract_text(ctx, heard, agent.build_context(ctx))
+        if (tr.ai or {}).get("mode") == "fallback_rules" and roman != heard:
+            # no AI right now: the rule parser reads the Roman Urdu version of the Urdu text
+            from ..ai import fallback
+            ex = fallback.parse(roman, agent.catalog_dicts(db), conv.pending_question)
+        ex.transcript, ex.transcript_roman = heard, (ex.transcript_roman or roman)
+        ex.language = ex.language or ("urdu" if has_urdu(heard) else "roman_urdu")
+        tr.extraction = ex.model_dump()
+    if ex is None and not (kind == "image" and info.get("blank")):
         ex = agent.understand(ctx, kind, None, data, mime)
         if ex is None:
-            reason = ctx.ai_error or "AI unavailable"
+            reason = _short_reason(ctx.ai_error or "AI unavailable")
             tr.save(db, None, f"{kind} review failed: {reason}"[:200])
             db.commit()
             if not gemini.is_configured():
@@ -120,7 +146,8 @@ def analyze(db: Session, phone: str, kind: str, raw: bytes) -> dict:
                                  "server. Add it in Vercel → Settings → Environment Variables (or in AI settings), then try again.",
                                  503, "ai_not_configured")
             raise InputError(f"The AI couldn't read this {('voice note' if kind == 'audio' else 'photo')} right now "
-                             f"({reason[:160]}). Please try again in a moment or type your order.", 503, "ai_failed")
+                             f"({reason[:300]}). Please try again in a moment or type your order.", 503, "ai_failed")
+    if ex is not None:
         roman = ex.transcript_roman or (to_roman(ex.transcript) if has_urdu(ex.transcript) else ex.transcript)
         result.update(transcript=ex.transcript, transcript_roman=roman, language=ex.language,
                       unclear_items=ex.unclear_items, image_kind=ex.image_kind)

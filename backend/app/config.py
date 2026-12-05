@@ -40,7 +40,18 @@ EPHEMERAL_DB = ON_VERCEL and DATABASE_URL.startswith("sqlite")
 # ---- Gemini -------------------------------------------------------------
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen")
-GEMINI_FALLBACK_MODEL = os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash")
+# Backup models, tried in order when the main one fails (comma-separated). Retired names are replaced.
+DEFAULT_FALLBACK_MODELS = "gemini-3.5-flash,gemini-3.6-flash"
+RETIRED_MODELS = {"gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash", "gemini-2.0-flash-lite",
+                  "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.5-pro"}
+
+
+def clean_fallback(value: str | None) -> str:
+    names = [m.strip() for m in (value or "").split(",") if m.strip() and m.strip() not in RETIRED_MODELS]
+    return ",".join(names) or DEFAULT_FALLBACK_MODELS
+
+
+GEMINI_FALLBACK_MODEL = clean_fallback(os.getenv("GEMINI_FALLBACK_MODEL"))
 # Thinking level for extraction. "low" is fast and supported by Gemini 3/4 models; if a model refuses a level the
 # service steps through the others automatically. "" sends no thinking config (model default, usually slower).
 GEMINI_THINKING_LEVEL = os.getenv("GEMINI_FAST_THINKING", "low")

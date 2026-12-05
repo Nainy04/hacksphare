@@ -78,6 +78,7 @@ def sync_ai_settings() -> None:
         config.GEMINI_API_KEY, changed = key, True
     if model and not os.getenv("GEMINI_MODEL") and model != config.GEMINI_MODEL:
         config.GEMINI_MODEL, changed = model, True
+    fb = config.clean_fallback(fb) if fb else ""
     if fb and not os.getenv("GEMINI_FALLBACK_MODEL") and fb != config.GEMINI_FALLBACK_MODEL:
         config.GEMINI_FALLBACK_MODEL, changed = fb, True
     if changed:
@@ -217,14 +218,15 @@ def media_kind(raw: bytes) -> str:
 
 
 @app.post("/api/inputs/analyze")
-async def inputs_analyze(phone: str = Form(...), file: UploadFile = File(...), db: Session = Depends(get_db)):
+async def inputs_analyze(phone: str = Form(...), file: UploadFile = File(...), transcript: str | None = Form(None),
+                         speech_lang: str | None = Form(None), db: Session = Depends(get_db)):
     """Read a voice note or photo for review. Nothing is ordered until /api/inputs/confirm."""
     raw = await file.read()
     kind = media_kind(raw)
     from starlette.concurrency import run_in_threadpool
     from .services import inputs
     try:
-        return await run_in_threadpool(inputs.analyze, db, phone, kind, raw)
+        return await run_in_threadpool(inputs.analyze, db, phone, kind, raw, transcript, speech_lang)
     except inputs.InputError as e:
         raise HTTPException(e.status, e.message)
 
@@ -770,7 +772,7 @@ def save_ai_settings(body: AISettingsIn, db: Session = Depends(get_db)):
     if body.model is not None and body.model.strip():
         config.GEMINI_MODEL = body.model.strip()
     if body.fallback_model is not None and body.fallback_model.strip():
-        config.GEMINI_FALLBACK_MODEL = body.fallback_model.strip()
+        config.GEMINI_FALLBACK_MODEL = config.clean_fallback(body.fallback_model)
     gemini.reset_client()
     # persist in the database too: on Vercel each instance has its own memory, the DB is shared
     if body.api_key and body.api_key.strip():

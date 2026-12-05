@@ -13,7 +13,7 @@ export function AISettingsModal({ onClose }: { onClose: () => void }) {
   const [err, setErr] = useState<string | null>(null)
 
   const model = modelInput ?? data?.model ?? 'gemini-4-hydrogen'
-  const fallback = fallbackInput ?? data?.fallback_model ?? 'gemini-2.5-flash'
+  const fallback = fallbackInput ?? data?.fallback_model ?? 'gemini-3.5-flash'
 
   const save = useMutation({
     mutationFn: () => api.saveAiSettings({

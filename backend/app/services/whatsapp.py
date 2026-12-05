@@ -532,8 +532,10 @@ def conversations(db: Session) -> list[dict]:
                                   {"audio": "Voice note", "image": "Photo"}.get(m.kind, "")))[:160] if m else "",
                     "last_at": m.created_at.isoformat() if m else None, "last_dir": m.direction if m else None,
                     "linked": is_linked(db, c.phone), "window_open": window_open(db, c.phone),
-                    "ai_paused": ai_paused(db, c.phone)})
-    out.sort(key=lambda x: x["last_at"] or "", reverse=True)
+                    "ai_paused": ai_paused(db, c.phone),
+                    # newly added customers (no messages yet) sort by when they were added, so they show on top
+                    "sort_at": (m.created_at if m else c.created_at).isoformat() if (m or c.created_at) else ""})
+    out.sort(key=lambda x: x["sort_at"], reverse=True)
     return out
 
 

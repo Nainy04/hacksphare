@@ -151,8 +151,9 @@ def extract(*, text: str | None, kind: str, media: bytes | None, mime: str | Non
     deadline = time.perf_counter() + budget
     attempts: list[dict] = []
     models = [config.GEMINI_MODEL]
-    if config.GEMINI_FALLBACK_MODEL and config.GEMINI_FALLBACK_MODEL != config.GEMINI_MODEL:
-        models.append(config.GEMINI_FALLBACK_MODEL)
+    for fb in config.clean_fallback(config.GEMINI_FALLBACK_MODEL).split(","):
+        if fb and fb not in models:
+            models.append(fb)
 
     for mi, model in enumerate(models):
         tries = 0

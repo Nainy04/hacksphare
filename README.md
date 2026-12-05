@@ -260,7 +260,7 @@ merged into a single question. When nothing is left, the bot shows the priced or
 |---|---|---|
 | `GEMINI_API_KEY` | | Google AI Studio key |
 | `GEMINI_MODEL` | `gemini-4-hydrogen` | Primary model |
-| `GEMINI_FALLBACK_MODEL` | `gemini-2.5-flash` | Used if the primary model fails |
+| `GEMINI_FALLBACK_MODEL` | `gemini-3.5-flash,gemini-3.6-flash` | Backup models, tried in order if the primary fails. Retired 2.x names are ignored |
 | `AI_BUDGET_S` | `16` | Max seconds a text message waits for the model (×1.8 for voice and images) |
 | `GEMINI_TIMEOUT_S` | `12` | Per-call timeout (capped at 15) |
 | `GEMINI_FAST_THINKING` | `low` | Thinking level. If a model rejects it, the app moves to the next level automatically |

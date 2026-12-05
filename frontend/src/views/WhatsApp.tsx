@@ -4,7 +4,7 @@ import { AlertCircle, ArrowUp, CheckCircle2, Circle, Copy, FileText, ImagePlus, 
 import clsx from 'clsx'
 import { api, type Analysis, type Msg, type Trace, type WaConversation, type WaStatus } from '../api'
 import { InputReview, type ConfirmPayload } from '../components/InputReview'
-import { MAX_RECORDING_S, startRecording, type Recording } from '../lib/audio'
+import { MAX_RECORDING_S, startRecording, startSpeech, speechSupported, type Recording, type SpeechLang, type SpeechSession } from '../lib/audio'
 import { preparePhoto, uploadWithProgress } from '../lib/media'
 import { validatePhone, prettyPhone, PHONE_HELP } from '../lib/phone'
 import { WaText } from '../components/Phone'
@@ -24,6 +24,8 @@ const fmtTime = (ms: number) => { const s = Math.max(0, Math.floor(ms / 1000)); 
 export function WhatsAppView({ onOpenTrace, onRun }: Props) {
   const { data: status } = useQuery({ queryKey: ['wa-status'], queryFn: api.whatsappStatus, refetchInterval: 30000 })
   const { data: convs = [] } = useQuery({ queryKey: ['wa-convs'], queryFn: api.whatsappConversations, refetchInterval: 5000 })
+  const qc = useQueryClient()
+  const listRef = useRef<HTMLUListElement>(null)
   const [active, setActive] = useState<string | null>(null)
   const [query, setQuery] = useState('')
   const [showNew, setShowNew] = useState(false)
@@ -80,7 +82,7 @@ export function WhatsAppView({ onOpenTrace, onRun }: Props) {
               <SquarePen className="size-[18px]" />
             </button>
           </div>
-          <ul className="scroll-thin max-h-56 min-h-0 flex-1 overflow-y-auto px-2 pb-2 md:max-h-none">
+          <ul ref={listRef} className="scroll-thin max-h-56 min-h-0 flex-1 overflow-y-auto px-2 pb-2 md:max-h-none">
             {list.length === 0 && <li className="px-3 py-6 text-center text-[13px] text-muted">No chats yet. Start one with the pencil button.</li>}
             {list.map(c => <ConvRow key={c.phone} c={c} active={c.phone === current} onClick={() => setActive(c.phone)} />)}
           </ul>
@@ -90,7 +92,19 @@ export function WhatsAppView({ onOpenTrace, onRun }: Props) {
       </div>
 
       {showNew && <NewMessageSheet connected={!!status?.connected} templateName={status?.template_name ?? 'hello_world'}
-        onClose={() => setShowNew(false)} onCreated={p => { setActive(p); setShowNew(false) }} />}
+        onClose={() => setShowNew(false)} onCreated={(p, name) => {
+          // show the new chat at once, on top of the list, even before the next refresh
+          qc.setQueryData<WaConversation[]>(['wa-convs'], old => {
+            const rest = (old ?? []).filter(c => c.phone !== p)
+            const existing = (old ?? []).find(c => c.phone === p)
+            const entry: WaConversation = existing ?? { phone: p, pretty: prettyPhone(p), name: name || null, type: 'new', balance: 0, credit_limit: 0,
+              last_text: '', last_at: null, last_dir: null, linked: false, window_open: false, ai_paused: false } as WaConversation
+            return [entry, ...rest]
+          })
+          setQuery(''); setActive(p); setShowNew(false)
+          listRef.current?.scrollTo({ top: 0 })
+          qc.invalidateQueries({ queryKey: ['wa-convs'] })
+        }} />}
       {showSetup && status && <SetupSheet status={status} onClose={() => setShowSetup(false)} />}
     </div>
   )
@@ -162,6 +176,17 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
   const [level, setLevel] = useState(0)
   const [now, setNow] = useState(Date.now())
   const recRef = useRef<Recording | null>(null)
+  const speechRef = useRef<SpeechSession | null>(null)
+  const [heard, setHeard] = useState('')
+  const [speechLang, setSpeechLang] = useState<SpeechLang>(() => {
+    try { return (localStorage.getItem('sauda-speech-lang') as SpeechLang) || 'ur-PK' } catch { return 'ur-PK' }
+  })
+  const canListen = useMemo(() => speechSupported(), [])
+  const toggleLang = () => setSpeechLang(l => {
+    const n: SpeechLang = l === 'ur-PK' ? 'en-US' : 'ur-PK'
+    try { localStorage.setItem('sauda-speech-lang', n) } catch { /* ignore */ }
+    return n
+  })
   const uploadRef = useRef<(() => void) | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
   const imgInput = useRef<HTMLInputElement>(null)
@@ -192,7 +217,7 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
   useEffect(() => {
     if (cap.stage === 'recording' && now - cap.startedAt >= MAX_RECORDING_S * 1000) stopMic()
   })   // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => () => { recRef.current?.cancel(); uploadRef.current?.() }, [])
+  useEffect(() => () => { recRef.current?.cancel(); speechRef.current?.cancel(); uploadRef.current?.() }, [])
 
   const toggleAi = useMutation({ mutationFn: () => api.whatsappAi(phone, !aiPaused), onSuccess: () => refresh() })
   const template = useMutation({
@@ -227,6 +252,8 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
     try {
       const rec = await startRecording(v => setLevel(v))
       recRef.current = rec
+      setHeard('')
+      speechRef.current = startSpeech(speechLang, setHeard)   // browser speech-to-text, no AI
       setCap({ stage: 'recording', startedAt: rec.startedAt })
     } catch (e: any) {
       setCap({ stage: 'error', message: e.message, retry: startMic })
@@ -236,11 +263,13 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
     const rec = recRef.current
     if (!rec) return
     recRef.current = null
-    const blob = await rec.stop()
+    const speech = speechRef.current
+    speechRef.current = null
+    const [blob, text] = await Promise.all([rec.stop(), speech ? speech.stop() : Promise.resolve('')])
     if ((blob.size - 44) / 32000 < 0.6) { setCap({ stage: 'error', message: 'That was too short. Hold the mic button, say your order, then stop.', retry: startMic }); return }
-    analyze(blob, 'voice-note.wav', 'audio')
+    analyze(blob, 'voice-note.wav', 'audio', undefined, undefined, text)
   }
-  function cancelMic() { recRef.current?.cancel(); recRef.current = null; setCap({ stage: 'idle' }) }
+  function cancelMic() { recRef.current?.cancel(); recRef.current = null; speechRef.current?.cancel(); speechRef.current = null; setCap({ stage: 'idle' }) }
 
   async function pickPhoto(file: File) {
     setNote(null); setMode('customer')
@@ -256,16 +285,17 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
     if (file.size > 8 * 1024 * 1024) { setCap({ stage: 'error', message: 'That recording is larger than 8 MB. Please send one under 2 minutes.' }); return }
     analyze(file, file.name, 'audio', undefined, () => pickAudioFile(file))
   }
-  function analyze(blob: Blob, filename: string, kind: 'audio' | 'image', preview?: string, again?: () => void) {
+  function analyze(blob: Blob, filename: string, kind: 'audio' | 'image', preview?: string, again?: () => void, transcript?: string) {
     const fd = new FormData()
     fd.append('phone', phone)
     fd.append('file', blob, filename)
+    if (transcript?.trim()) { fd.append('transcript', transcript.trim()); fd.append('speech_lang', speechLang) }
     setCap({ stage: 'uploading', kind, pct: 0, preview })
     const h = uploadWithProgress<Analysis>('/api/inputs/analyze', fd, pct =>
       setCap(c => (c.stage === 'uploading' ? (pct >= 100 ? { stage: 'reading', kind, since: Date.now(), preview } : { ...c, pct }) : c)))
     uploadRef.current = h.abort
     h.promise.then(a => { setCap({ stage: 'review', a }); qc.invalidateQueries({ queryKey: ['traces'] }) })
-      .catch(e => { if (e?.name !== 'AbortError') setCap({ stage: 'error', message: e.message, retry: again ?? (() => analyze(blob, filename, kind, preview)) }) })
+      .catch(e => { if (e?.name !== 'AbortError') setCap({ stage: 'error', message: e.message, retry: again ?? (() => analyze(blob, filename, kind, preview, undefined, transcript)) }) })
       .finally(() => { uploadRef.current = null })
   }
   async function confirmReview(a: Analysis, p: ConfirmPayload) {
@@ -411,12 +441,26 @@ function Thread({ phone, conv, status, onOpenTrace, onRun }: { phone: string; co
               <Square className="size-3 fill-white" /> Stop
             </button>
           </div>
-        ) : (
+        ) : null}
+        {cap.stage === 'recording' && (
+          <p className="mt-1.5 min-h-[20px] px-3 text-[13px] text-muted" dir="auto">
+            {canListen ? (heard ? <span className="text-ink">{heard}</span> : `Listening in ${speechLang === 'ur-PK' ? 'Urdu' : 'English'}…`)
+              : 'This browser can’t turn speech into text, so the recording will be sent to the AI instead. Chrome or Edge can.'}
+          </p>
+        )}
+        {cap.stage === 'recording' ? null : (
         <div className="flex items-end gap-2">
           <div className="flex gap-1 pb-0.5">
             <IconBtn label="Send a photo of the list (as the customer)" onClick={() => { setMode('customer'); imgInput.current?.click() }}><ImagePlus className="size-[18px]" /></IconBtn>
             <IconBtn label="Attach a voice note file (as the customer)" onClick={() => { setMode('customer'); audInput.current?.click() }}><Paperclip className="size-[18px]" /></IconBtn>
             <IconBtn label="Record a voice order (as the customer)" onClick={startMic}><Mic className="size-[18px]" /></IconBtn>
+            {canListen && (
+              <button type="button" onClick={toggleLang} title="Language for voice orders"
+                aria-label={`Voice language: ${speechLang === 'ur-PK' ? 'Urdu' : 'English'}. Click to switch.`}
+                className="h-7 rounded-full px-2 text-[12px] font-semibold text-pen hover:bg-pen-soft">
+                {speechLang === 'ur-PK' ? 'اردو' : 'EN'}
+              </button>
+            )}
           </div>
           <div className="flex min-h-[36px] flex-1 items-end rounded-[18px] border border-rule bg-sheet pl-3.5 pr-1 focus-within:border-pen/60">
             <textarea value={text} onChange={e => setText(e.target.value)} rows={1} disabled={busy}
@@ -494,7 +538,7 @@ function Bubble({ m, next, isLastOut, onTrace }: { m: Msg; next?: Msg; isLastOut
 }
 
 /* ------------------------------------------------------------------ new chat */
-function NewMessageSheet({ connected, templateName, onClose, onCreated }: { connected: boolean; templateName: string; onClose: () => void; onCreated: (phone: string) => void }) {
+function NewMessageSheet({ connected, templateName, onClose, onCreated }: { connected: boolean; templateName: string; onClose: () => void; onCreated: (phone: string, name: string) => void }) {
   const qc = useQueryClient()
   const [phone, setPhone] = useState('')
   const [name, setName] = useState('')
@@ -504,7 +548,7 @@ function NewMessageSheet({ connected, templateName, onClose, onCreated }: { conn
   const v = validatePhone(phone)
   const create = useMutation({
     mutationFn: () => api.whatsappAddContact(phone, name, connected && welcome),
-    onSuccess: r => { qc.invalidateQueries(); onCreated(r.phone) },
+    onSuccess: r => { onCreated(r.phone, r.name ?? name.trim()); qc.invalidateQueries({ queryKey: ['customers'] }) },
     onError: (e: any) => setErr(e.message),
   })
   return (

@@ -93,3 +93,63 @@ export function encodeWav(samples: Float32Array, inRate: number, outRate = 16000
   }
   return new Blob([buf], { type: 'audio/wav' })
 }
+
+/* ------------------------------------------------------------------
+ * Speech-to-text in the browser (Web Speech API), not an AI model call.
+ * Runs alongside the recorder; only the text is sent on for the AI to read.
+ * Chrome and Edge support it (Urdu: ur-PK). Elsewhere it returns null and
+ * the server reads the audio instead.
+ * ------------------------------------------------------------------ */
+export type SpeechLang = 'ur-PK' | 'en-US'
+export type SpeechSession = { stop(): Promise<string>; cancel(): void }
+
+export function speechSupported(): boolean {
+  const w = window as any
+  return !!(w.SpeechRecognition || w.webkitSpeechRecognition)
+}
+
+export function startSpeech(lang: SpeechLang, onText: (text: string) => void): SpeechSession | null {
+  const w = window as any
+  const SR = w.SpeechRecognition || w.webkitSpeechRecognition
+  if (!SR) return null
+  let finalText = ''
+  let interim = ''
+  let stopping = false
+  let fatal = false
+  let finish: (() => void) | null = null
+  const r = new SR()
+  r.lang = lang
+  r.continuous = true
+  r.interimResults = true
+  r.maxAlternatives = 1
+  const current = () => `${finalText} ${interim}`.replace(/\s+/g, ' ').trim()
+  r.onresult = (e: any) => {
+    interim = ''
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0]?.transcript ?? ''
+      if (e.results[i].isFinal) finalText = `${finalText} ${t}`.trim()
+      else interim += t
+    }
+    onText(current())
+  }
+  r.onerror = (e: any) => {
+    if (['not-allowed', 'service-not-allowed', 'audio-capture', 'language-not-supported'].includes(e?.error)) fatal = true
+  }
+  r.onend = () => {
+    // Chrome ends a session after a pause; keep listening until the user stops.
+    if (!stopping && !fatal) { try { r.start(); return } catch { /* fall through */ } }
+    finish?.()
+  }
+  try { r.start() } catch { return null }
+  return {
+    stop: () => new Promise<string>(resolve => {
+      stopping = true
+      let done = false
+      const end = () => { if (!done) { done = true; resolve(current()) } }
+      finish = end
+      try { r.stop() } catch { end() }
+      setTimeout(end, 1500)   // final words arrive just after stop(); don't wait longer than this
+    }),
+    cancel: () => { stopping = true; try { r.abort() } catch { /* ignore */ } },
+  }
+}
